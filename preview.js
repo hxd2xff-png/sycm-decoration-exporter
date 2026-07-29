@@ -233,7 +233,7 @@ els.downloadTemplate.addEventListener("click", async () => {
   }
   const templateRows = selected.map((row, index) => {
     const values = fixedRow(row, null, false);
-    if (index > 0) values[11] = { formula: "=$L$2" };
+    values[11] = index === 0 ? (row.uv ?? null) : { formula: "=$L$2" };
     return values;
   });
   const mapping = selected.map((row, index) => ({ templateRow: index + 2, rowId: row.id }));

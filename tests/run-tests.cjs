@@ -158,7 +158,7 @@ assert.match(previewSource, /moduleMetricCell\.rowSpan = filtered\.length/, "Exc
 assert.match(previewSource, /groupKeys: selected\.map\(\(row\) => row\.groupKey\)/, "模板合并范围必须使用稳定大模块分组键，不能依赖用户修改后的 A 列名称");
 assert.match(previewSource, /groupKeys: matchedRows\.map\(\(row\) => row\.groupKey\)/, "最终数据表合并范围必须使用稳定大模块分组键");
 assert.match(previewSource, /row\.moduleClickUsers,[\s\S]*row\.modulePayUsers,[\s\S]*row\.moduleClickRate,[\s\S]*row\.moduleConversionRate/, "同名大模块必须结合 H～K 指标识别真实分组边界，避免数据错位");
-assert.match(previewSource, /if \(index > 0\) values\[11\] = \{ formula: "=\$L\$2" \}/, "文案模板 L3 起必须使用绝对引用同步 L2 的 UV");
+assert.match(previewSource, /values\[11\] = index === 0 \? \(row\.uv \?\? null\) : \{ formula: "=\$L\$2" \}/, "文案模板 L2 必须写入当前UV，L3起使用绝对引用同步L2");
 assert.match(previewSource, /state\.templateOrder\.length \? display\(row\[key\], key\) : ""/, "下载模板前的预览 D～L 必须暂时留空");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC/, "下载最终数据表前必须从当前店铺预览重新抓取 D～L");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT/, "后台必须把最终导出刷新请求发送到店铺预览窗口");
@@ -175,7 +175,9 @@ assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const 
   assert.match(generatedSheet, /<c r="D2" s="6"><v>478<\/v><\/c>/);
   assert.match(generatedSheet, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
   const templateRowsForTest = fixed.map((row, rowIndex) => row.map((value, index) =>
-    index < 3 ? value : (index === 11 && rowIndex > 0 ? { formula: "=$L$2" } : null)
+    index < 3 ? value : (index === 11
+      ? (rowIndex === 0 ? row[11] : { formula: "=$L$2" })
+      : null)
   ));
   const templateBlob = await context.SycmXlsxExporter.createXlsxBlob({
     headers: model.HEADERS,
@@ -190,7 +192,17 @@ assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const 
   const templateSheet = await templateZip.file("xl/worksheets/sheet1.xml").async("string");
   assert.match(templateWorkbook, /name="_模板映射"[^>]*state="veryHidden"/);
   assert.match(templateWorkbook, /<calcPr[^>]*fullCalcOnLoad="1"[^>]*forceFullCalc="1"/);
+  assert.match(templateSheet, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
   assert.match(templateSheet, /<c r="L3" s="6"><f>\$L\$2<\/f><v><\/v><\/c>/);
+  const multiRows = Array.from({ length: 5 }, (_, index) => {
+    const row = [...fixed[0]];
+    row[11] = index === 0 ? 40508 : { formula: "=$L$2" };
+    return row;
+  });
+  const multiBlob = await context.SycmXlsxExporter.createXlsxBlob({ headers: model.HEADERS, rows: multiRows });
+  const multiZip = await JSZip.loadAsync(Buffer.from(await multiBlob.arrayBuffer()));
+  const multiSheet = await multiZip.file("xl/worksheets/sheet1.xml").async("string");
+  assert.equal((multiSheet.match(/<f>\$L\$2<\/f>/g) || []).length, 4, "L3至最后一行必须全部引用L2");
   assert.match(mappingSheet, /<t xml:space="preserve">row-1<\/t>/);
   assert.match(mappingSheet, /<t xml:space="preserve">row-2<\/t>/);
   console.log("All data model, A-L mapping, and XLSX package tests passed.");
