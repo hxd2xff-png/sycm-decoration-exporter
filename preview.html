@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>装修诊断数据预览</title>
+  <link rel="stylesheet" href="preview.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>装修诊断数据预览</h1>
+      <p id="meta">等待采集数据</p>
+    </div>
+    <button id="reload" class="secondary">读取最新采集</button>
+  </header>
+  <section class="workflow" aria-label="Excel 导出流程">
+    <article class="workflow-step template-step">
+      <span class="step-number">1</span>
+      <div><strong>下载文案模板</strong><small>A、B、C 列供用户修改，D～L 暂不填数据</small></div>
+      <button id="downloadTemplate" class="template-button">下载文案模板</button>
+    </article>
+    <article id="uploadZone" class="workflow-step upload-step">
+      <span class="step-number">2</span>
+      <div><strong>上传已修改模板</strong><small id="uploadStatus">请上传完成 A、B、C 文案修改的模板</small></div>
+      <input id="templateFile" type="file" accept=".xlsx" hidden>
+      <button id="uploadTemplate" class="upload-button">上传改好模板</button>
+    </article>
+    <article class="workflow-step result-step">
+      <span class="step-number">3</span>
+      <div><strong>下载最终数据表</strong><small>D～L 写入最新抓取数据，成品文件与模板明确区分</small></div>
+      <button id="exportFinal" class="result-button" disabled>下载成品 Excel</button>
+    </article>
+  </section>
+  <section class="toolbar">
+    <label class="check"><input id="selectAll" type="checkbox" checked> 全部数据</label>
+    <span class="required-note">A、B、C由工具默认填充，均可自定义</span>
+    <input id="search" type="search" placeholder="搜索店铺结构、模块内容或描述">
+    <span id="summary"></span>
+  </section>
+  <section id="notice" class="notice hidden"></section>
+  <main class="table-wrap">
+    <table>
+      <thead><tr id="headers"></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </main>
+  <footer>
+    <span>A、B、C由工具默认填充并允许修改；D～L为只读指标。</span>
+    <span id="validation"></span>
+  </footer>
+  <script src="vendor/jszip.min.js"></script>
+  <script src="shared/data-model.js"></script>
+  <script src="xlsx-export.js"></script>
+  <script src="preview.js"></script>
+</body>
+</html>

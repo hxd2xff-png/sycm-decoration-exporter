@@ -1,0 +1,5 @@
+tests/generated-*
+*.zip
+.DS_Store
+Thumbs.db
+

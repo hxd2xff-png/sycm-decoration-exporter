@@ -1,0 +1,11 @@
+:root { color-scheme: light; font-family: "Microsoft YaHei UI", system-ui, sans-serif; }
+body { margin: 0; width: 340px; background: #f5f7fb; color: #1f2937; }
+main { padding: 20px; }
+.brand { color: #203764; font-size: 20px; font-weight: 700; }
+p { color: #64748b; font-size: 13px; line-height: 1.7; }
+button { width: 100%; border: 0; border-radius: 8px; padding: 12px; background: #305496; color: white; cursor: pointer; font-weight: 700; }
+button:disabled { cursor: wait; opacity: .65; }
+#status { min-height: 36px; padding-top: 12px; font-size: 12px; line-height: 1.5; }
+#status.error { color: #b42318; }
+#status.success { color: #067647; }
+a { color: #305496; display: block; font-size: 12px; text-align: center; }

@@ -1,0 +1,200 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const JSZip = require("jszip");
+
+const root = path.resolve(__dirname, "..");
+const context = { console, globalThis: null, JSZip, Blob, setTimeout, clearTimeout };
+context.globalThis = context;
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/data-model.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), context);
+
+const model = context.SycmDataModel;
+assert.deepEqual(Array.from(model.HEADERS), [
+  "店铺结构", "模块内容", "内容描述", "点击人数", "支付人数", "点击率",
+  "引导支付转化率", "模块点击人数", "模块支付人数", "模块点击率", "模块转化率", "UV"
+]);
+assert.equal(model.KEYS.length, 12);
+
+const payload = {
+  data: {
+    modules: [{
+      模块名称: "KV",
+      children: [
+        {
+          模块内容: "KV-1", 内容描述: "核心商品", 点击人数: "478", 支付人数: 7,
+          点击率: "1.18%", 引导支付转化率: "1.46%", 模块点击人数: 1601,
+          模块支付人数: 14, 模块点击率: "3.95%", 模块转化率: "0.87%", UV: "40,508"
+        },
+        {
+          模块内容: "KV-2", 内容描述: "粉底液", 点击人数: 56, 支付人数: 1,
+          点击率: 0.0014, 引导支付转化率: 0.0179, 模块点击人数: 1601,
+          模块支付人数: 14, 模块点击率: 0.0395, 模块转化率: 0.0087, UV: 40508
+        }
+      ]
+    }]
+  }
+};
+
+const rows = model.extractRows(payload, "fixture");
+assert.equal(rows.length, 2);
+assert.equal(rows[0].structureName, "KV");
+assert.equal(rows[0].itemName, "KV-1");
+assert.equal(rows[0].itemClickUsers, 478);
+assert.equal(rows[0].itemPayUsers, 7);
+assert.equal(rows[0].itemClickRate, 0.0118);
+assert.equal(rows[0].uv, 40508);
+assert.deepEqual(Array.from(model.validateRows(rows)), []);
+
+rows[0].custom = { structureName: "首屏", itemName: "主推1", description: "自定义描述" };
+const fixed = rows.map((row) => Array.from(model.toFixedRow(row, true)));
+assert.deepEqual(fixed[0].slice(0, 5), ["首屏", "主推1", "自定义描述", 478, 7]);
+assert.equal(fixed[0][3], rows[0].itemClickUsers, "D 列必须是点击人数");
+assert.equal(fixed[0][4], rows[0].itemPayUsers, "E 列必须是支付人数");
+assert.equal(fixed[0][11], rows[0].uv, "L 列必须是 UV");
+
+fixed[1][0] = "首屏";
+const sheetXml = context.SycmXlsxExporter.buildSheet(model.HEADERS, fixed);
+assert.match(sheetXml, /<mergeCell ref="A2:A3"\/>/);
+assert.match(sheetXml, /<mergeCell ref="H2:H3"\/>/);
+assert.match(sheetXml, /<c r="D2" s="6"><v>478<\/v><\/c>/);
+assert.match(sheetXml, /<c r="E2" s="6"><v>7<\/v><\/c>/);
+assert.match(sheetXml, /<c r="F2" s="7"><v>0.0118<\/v><\/c>/);
+assert.match(sheetXml, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
+assert.ok(
+  sheetXml.indexOf("<autoFilter ") < sheetXml.indexOf("<mergeCells "),
+  "OOXML 要求 autoFilter 位于 mergeCells 之前，否则 Excel 会修复并删除 sheet1.xml 内容"
+);
+const stableGroupXml = context.SycmXlsxExporter.buildSheet(model.HEADERS, fixed, ["module-1", "module-1"]);
+assert.match(stableGroupXml, /<mergeCell ref="A2:A3"\/>/, "同一稳定大模块即使文案变化也必须保持合并范围");
+const separatedGroupXml = context.SycmXlsxExporter.buildSheet(model.HEADERS, fixed, ["module-1", "module-2"]);
+assert.doesNotMatch(separatedGroupXml, /<mergeCell ref="A2:A3"\/>/, "不同稳定大模块即使 A 列名称相同也不得误合并");
+
+const invalid = [{ ...rows[0], itemClickUsers: 1.5 }];
+assert.ok(model.validateRows(invalid).some((message) => message.includes("点击人数")));
+
+const popupSource = fs.readFileSync(path.join(root, "popup.js"), "utf8");
+const contentSource = fs.readFileSync(path.join(root, "content.js"), "utf8");
+const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8");
+assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
+assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
+assert.match(contentSource, /gm-sycm-btn-more-export/, "必须在生意参谋页面注入左侧入口按钮");
+assert.match(contentSource, /getPageDetailData\.json/, "必须调用生意参谋装修诊断明细接口");
+assert.match(contentSource, /width=400,height=800/, "必须按原工具方式打开右侧小窗口");
+assert.match(contentSource, /popup\.name = JSON\.stringify\(json\)/, "必须通过 window.name 向小窗口传递诊断数据");
+assert.match(contentSource, /data-spmd/, "必须把 positionData 映射到页面点击区域");
+assert.match(contentSource, /floorId-/, "必须把 blockData 映射到页面大模块");
+assert.match(contentSource, /填写文案并导出/, "诊断小窗口必须先进入文案填写流程");
+assert.match(contentSource, /buildDiagnosticRegistry/, "页面预览与 Excel 必须共用模块注册表");
+assert.match(contentSource, /matchedBlocks/, "必须记录页面匹配的大模块数量");
+assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子模块数量");
+assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
+assert.match(contentSource, /const children = exportableCarouselPositions\(blockEntry\.positions\);/, "页面子模块必须先合并对应触点并过滤非内容控件");
+assert.match(contentSource, /const sourcePositionIds = positionEntry\?\.combinedPositionIds\?\.length/, "模板稳定映射必须使用综合前的原始子模块和触点 ID");
+assert.match(contentSource, /normalizedRow\.legacyId = normalizedRow\.id/, "新版稳定ID必须保留旧模板ID兼容");
+assert.match(contentSource, /const stablePositionId = positionEntry\?\.hierarchy\?\.level1Group != null/, "轮播模板映射必须使用逻辑层级ID，不能受触点节点临时缺失影响");
+assert.match(contentSource, /const stableBlockId = blockEntry\.wid \|\| blockEntry\.id/, "长期模板映射必须使用稳定 widgetId，不能使用会变化的模块哈希");
+assert.match(contentSource, /positionEntry\?\.id\?\.startsWith\(`\$\{blockEntry\.id\}_`\)/, "普通小模块ID必须剥离会变化的大模块哈希前缀");
+assert.match(contentSource, /normalizedRow\.id = SycmDataModel\.stableId\(\[stableBlockId, stablePositionId\]\)/, "模板行ID必须由稳定 widgetId 和模块内部位置生成");
+assert.match(contentSource, /normalizedRow\.mappingAliases =/, "必须保留旧版模板映射别名");
+assert.match(contentSource, /duplicateStableRowIds/, "必须检测所有大模块及小模块的稳定ID重复，避免模板文案覆盖");
+assert.match(contentSource, /includedPositions/, "必须单独记录最终纳入导出的子模块数量");
+assert.match(contentSource, /const pageBlocks = domFloors\.map/, "大模块必须以当前页面 floorId 顺序为唯一口径");
+assert.match(contentSource, /seenPositionIds/, "子模块必须按 position id 去重");
+assert.match(contentSource, /missingApiData/, "页面存在但接口无指标的大模块也必须进入预览和 Excel");
+assert.match(contentSource, /domPositionCount/, "必须单独记录页面唯一子模块节点数量");
+assert.match(contentSource, /\^pop\(\\d\+\)\$/, "必须识别一级轮播触点");
+assert.match(contentSource, /\^lhzlb\(\\d\+\)\$/, "必须识别一级轮播内容");
+assert.match(contentSource, /\^lb\(\\d\)\(\.\*\)\$/, "必须按首位编号把二级轮播内容归入一级触点");
+assert.match(contentSource, /\^lbtwo\(\\d\+\)lb\(\\d\+\)\(\.\*\)\$/, "多层轮播必须把二级索引与内容部件尾码分开识别");
+assert.match(contentSource, /\^twopop\(\\d\+\)pop\(\\d\+\)\$/, "必须识别二级轮播触点");
+assert.match(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有内容项才能生成 Excel 行");
+assert.match(contentSource, /const sourceEntries = \[\.\.\.inner\.contents, \.\.\.inner\.touchpoints\];/, "每个二级轮播内容必须与对应二级触点综合");
+assert.doesNotMatch(contentSource, /const sourceEntries = \[group\.topTouchpoint, \.\.\.inner\.contents/, "二级轮播行不得重复计入一级轮播触点");
+assert.match(contentSource, /`二级轮播内容-\$\{index \+ 1\}\.\$\{innerIndex \+ 1\}`/, "二级轮播 Excel 行必须保留两级序号");
+assert.match(contentSource, /if \(group\.topTouchpoint && !group\.descendants\.length\)/, "普通轮播只有触点数据时仍必须生成对应轮播内容行");
+assert.match(contentSource, /mergeEntries\(\[group\.topTouchpoint\], group\.topTouchpoint, `轮播内容-\$\{index \+ 1\}`/, "缺少 lhzlb 内容节点时必须使用同编号 pop 指标补齐轮播槽位");
+assert.match(contentSource, /position\.lePayRate = \{ value: payUsers \/ clickUv \}/, "合并后的引导支付转化率必须重新计算");
+assert.match(contentSource, /combinedPositionIds/, "预览和诊断清单必须标记被合并的触点 ID");
+assert.match(contentSource, /sourceTargets/, "综合后的页面标记必须收拢到一级触点");
+assert.match(contentSource, /querySelectorAll\(`\[data-spmd=/, "必须更新同一触点的全部轮播克隆节点");
+assert.match(contentSource, /\.sycmDecorateDOMPoint/, "切换指标时必须隐藏原工具遗留的子模块指标");
+assert.match(contentSource, /\.sycmBlockPoint,.sycmDecorateSPMC/, "切换指标时必须隐藏原工具遗留的大模块指标");
+assert.match(contentSource, /relativePlacement/, "必须动态识别触点位于顶部、底部、左侧或右侧");
+assert.match(contentSource, /mergeEntries\(sourceEntries, group\.topTouchpoint, `轮播内容-\$\{index \+ 1\}`/, "Excel B 列只保留页面轮播内容序号，不写辅助层级说明");
+assert.match(contentSource, /description: "",\s*itemClickUsers:/, "装修诊断 Excel 的 C 列必须默认留空");
+assert.match(contentSource, /if \(\/\^close\$\/i\.test\(suffix\)\) return false;/, "关闭按钮不能占用 Excel 子模块行");
+assert.doesNotMatch(contentSource, /\^\(close\|tcurl/, "页面主内容 tcurl 必须保留，不能与关闭按钮一起过滤");
+assert.match(contentSource, /refreshFromCurrentPage/, "每次预览或导出前必须重新获取当前页面诊断数据");
+assert.match(contentSource, /context\?\.pageId === queryValue\(location\.href, "pageId"\)/, "不得把其他页面的缓存数据用于当前页面");
+assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_DATA/, "后台必须支持按当前页面请求地址重新获取诊断数据");
+assert.match(backgroundSource, /cache: "no-store"/, "动态获取不得复用浏览器缓存响应");
+assert.match(contentSource, /装修诊断模块匹配清单\.json/, "必须支持导出逐项诊断清单");
+assert.match(contentSource, /querySelectorAll\\?\("\[data-spmd\]"\)|querySelectorAll\("\[data-spmd\]"\)/, "必须等待子模块 DOM 渲染");
+assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\);\s*chrome\.storage\.local\.set/, "进入表格预览前必须动态刷新当前页面数据和快照");
+assert.match(contentSource, /sycm-export-toolbar-spacer/, "顶部工具栏必须预留布局空间");
+const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
+const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
+const previewCss = fs.readFileSync(path.join(root, "preview.css"), "utf8");
+assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const rowHeight = Math\.min\(120/, "多级轮播描述必须动态增加 Excel 行高");
+assert.match(previewSource, /\["structureName", "itemName", "description"\]\.includes\(key\)/, "A、B、C 三列必须允许用户编辑");
+assert.match(previewSource, /editableText\("structureName"\)[\s\S]*editableText\("itemName"\)[\s\S]*editableText\("description"\)/, "A、B、C 必须按固定顺序生成并允许模板覆盖");
+assert.match(previewSource, /text\[key\] \?\? ""/, "模板上传后的 A、B、C 必须使用用户填写值，C 列允许保持空白");
+assert.match(previewHtml, /id="downloadTemplate"[\s\S]*下载文案模板/, "Excel 预览窗口必须提供独立的文案模板下载入口");
+assert.match(previewHtml, /id="uploadTemplate"[\s\S]*上传改好模板/, "Excel 预览窗口必须提供醒目的模板上传入口");
+assert.match(previewHtml, /id="exportFinal"[\s\S]*下载成品 Excel/, "最终数据表必须在 Excel 预览窗口下载");
+assert.match(previewCss, /\.upload-step \{[^}]*border: 2px solid #f59e0b/, "模板上传区域必须高亮显示");
+assert.match(previewSource, /_装修诊断_文案模板_/, "模板文件名必须明确标记为文案模板");
+assert.match(previewSource, /_装修诊断_最终数据表_/, "成品文件名必须明确标记为最终数据表");
+assert.match(previewSource, /state\.templateTextById/, "用户修改后的 A、B、C 必须通过稳定 ID 回填");
+assert.match(previewSource, /const templateTextForRow = \(row\) =>/, "上传模板必须通过统一函数匹配所有版本的稳定ID");
+assert.match(previewSource, /const mappingIdsForRow = \(row\) => \[row\.id, \.\.\.\(row\.mappingAliases \|\| \[\]\), row\.legacyId\]/, "所有模块和小模块必须统一通过主ID及兼容别名匹配模板文案");
+assert.match(previewSource, /const allowOrdinalFallback = imported\.length === state\.rows\.length/, "旧模板只允许在总行数一致时按行序补配");
+assert.match(previewSource, /directMatched >= Math\.ceil\(imported\.length \/ 2\)/, "按行序兼容必须以大部分稳定ID已匹配为前提，避免结构变化后错配");
+assert.match(previewSource, /groupCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 A 列必须按相同大模块纵向合并");
+assert.match(previewSource, /moduleMetricCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 H～K 必须与导出文件按同一大模块纵向合并");
+assert.match(previewSource, /groupKeys: selected\.map\(\(row\) => row\.groupKey\)/, "模板合并范围必须使用稳定大模块分组键，不能依赖用户修改后的 A 列名称");
+assert.match(previewSource, /groupKeys: matchedRows\.map\(\(row\) => row\.groupKey\)/, "最终数据表合并范围必须使用稳定大模块分组键");
+assert.match(previewSource, /row\.moduleClickUsers,[\s\S]*row\.modulePayUsers,[\s\S]*row\.moduleClickRate,[\s\S]*row\.moduleConversionRate/, "同名大模块必须结合 H～K 指标识别真实分组边界，避免数据错位");
+assert.match(previewSource, /if \(index > 0\) values\[11\] = \{ formula: "=\$L\$2" \}/, "文案模板 L3 起必须使用绝对引用同步 L2 的 UV");
+assert.match(previewSource, /state\.templateOrder\.length \? display\(row\[key\], key\) : ""/, "下载模板前的预览 D～L 必须暂时留空");
+assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC/, "下载最终数据表前必须从当前店铺预览重新抓取 D～L");
+assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT/, "后台必须把最终导出刷新请求发送到店铺预览窗口");
+assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /state="veryHidden"/, "文案模板必须包含不可见的稳定 ID 映射工作表");
+assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /propagateMergedColumn\(mainXml, mainRows, "A"\)/, "上传合并过 A 列的模板时必须把大模块名称还原到组内每一行");
+assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const group = groupKeys\[start\] \?\? fixedRows\[start\]\[0\]/, "Excel 合并范围必须优先使用稳定分组键");
+
+(async () => {
+  const blob = await context.SycmXlsxExporter.createXlsxBlob({ headers: model.HEADERS, rows: fixed });
+  const output = path.join(__dirname, "generated-test.xlsx");
+  fs.writeFileSync(output, Buffer.from(await blob.arrayBuffer()));
+  const zip = await JSZip.loadAsync(fs.readFileSync(output));
+  const generatedSheet = await zip.file("xl/worksheets/sheet1.xml").async("string");
+  assert.match(generatedSheet, /<c r="D2" s="6"><v>478<\/v><\/c>/);
+  assert.match(generatedSheet, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
+  const templateRowsForTest = fixed.map((row, rowIndex) => row.map((value, index) =>
+    index < 3 ? value : (index === 11 && rowIndex > 0 ? { formula: "=$L$2" } : null)
+  ));
+  const templateBlob = await context.SycmXlsxExporter.createXlsxBlob({
+    headers: model.HEADERS,
+    rows: templateRowsForTest,
+    mapping: [{ templateRow: 2, rowId: "row-1" }, { templateRow: 3, rowId: "row-2" }]
+  });
+  const templateBuffer = Buffer.from(await templateBlob.arrayBuffer());
+  fs.writeFileSync(path.join(__dirname, "generated-template-test.xlsx"), templateBuffer);
+  const templateZip = await JSZip.loadAsync(templateBuffer);
+  const templateWorkbook = await templateZip.file("xl/workbook.xml").async("string");
+  const mappingSheet = await templateZip.file("xl/worksheets/sheet2.xml").async("string");
+  const templateSheet = await templateZip.file("xl/worksheets/sheet1.xml").async("string");
+  assert.match(templateWorkbook, /name="_模板映射"[^>]*state="veryHidden"/);
+  assert.match(templateWorkbook, /<calcPr[^>]*fullCalcOnLoad="1"[^>]*forceFullCalc="1"/);
+  assert.match(templateSheet, /<c r="L3" s="6"><f>\$L\$2<\/f><v><\/v><\/c>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">row-1<\/t>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">row-2<\/t>/);
+  console.log("All data model, A-L mapping, and XLSX package tests passed.");
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

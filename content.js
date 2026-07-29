@@ -1,0 +1,937 @@
+(() => {
+  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.1") return;
+  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.1";
+  const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
+  const buffer = [];
+  let lastSnapshot = null;
+  let visualPreview = null;
+  let sycmDiagnosticData = null;
+  let refreshDiagnosticSnapshot = null;
+
+  const getText = (root, selectors) => {
+    for (const selector of selectors) {
+      const node = root.querySelector(selector);
+      if (node?.textContent?.trim()) return node.textContent.trim();
+    }
+    return "";
+  };
+  const findNumber = (root, labels) => {
+    for (const label of labels) {
+      const nodes = [...root.querySelectorAll("th,td,dt,dd,span,div")];
+      const labelNode = nodes.find((node) => node.childElementCount < 3 && node.textContent?.trim() === label);
+      const sibling = labelNode?.nextElementSibling?.textContent?.trim();
+      if (sibling && /^-?[\d,.]+%?$/.test(sibling)) return sibling;
+    }
+    return null;
+  };
+  const domFallback = () => {
+    const candidates = [...document.querySelectorAll(
+      "[data-module-id],[data-widget-id],[class*='module'],[class*='diagnos'],tr"
+    )].filter((node) => node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0);
+    const rows = [];
+    candidates.slice(0, 1200).forEach((node, index) => {
+      const itemClickUsers = findNumber(node, ["点击人数", "点击用户数"]);
+      const moduleClickUsers = findNumber(node, ["模块点击人数"]);
+      if (itemClickUsers == null && moduleClickUsers == null) return;
+      const raw = {
+        structureName: getText(node, ["[class*='module-name']", "[class*='block-name']", "th:first-child"]),
+        itemName: getText(node, ["[class*='item-name']", "[class*='content-name']", "td:nth-child(2)"]),
+        description: getText(node, ["[class*='description']", "[class*='title']", "td:nth-child(3)"]),
+        itemClickUsers,
+        itemPayUsers: findNumber(node, ["支付人数"]),
+        itemClickRate: findNumber(node, ["点击率"]),
+        itemPayConversionRate: findNumber(node, ["引导支付转化率"]),
+        moduleClickUsers,
+        modulePayUsers: findNumber(node, ["模块支付人数"]),
+        moduleClickRate: findNumber(node, ["模块点击率"]),
+        moduleConversionRate: findNumber(node, ["模块转化率"]),
+        uv: findNumber(document, ["UV", "访客数"])
+      };
+      rows.push(SycmDataModel.normalizeRow(raw, { source: "dom", index }));
+    });
+    return SycmDataModel.dedupe(rows);
+  };
+  const metadata = () => ({
+    pageUrl: location.href,
+    pageTitle: document.title,
+    shopName: getText(document, ["[class*='shop-name']", "[class*='seller-name']", "h1"]) || "店铺",
+    capturedAt: new Date().toISOString()
+  });
+  const queryValue = (url, key) => {
+    try { return new URL(url, location.href).searchParams.get(key) || ""; }
+    catch { return ""; }
+  };
+  const deepMetric = (value, names, depth = 0) => {
+    if (depth > 9 || value == null || typeof value !== "object") return null;
+    for (const name of names) {
+      if (Object.prototype.hasOwnProperty.call(value, name)) {
+        const raw = value[name]?.value ?? value[name];
+        const parsed = Number(String(raw).replace(/,/g, "").replace("%", ""));
+        if (Number.isFinite(parsed)) return String(raw).includes("%") ? parsed / 100 : parsed;
+      }
+    }
+    for (const child of Object.values(value)) {
+      const found = deepMetric(child, names, depth + 1);
+      if (found != null) return found;
+    }
+    return null;
+  };
+  const metricValue = (record, key, rate = false) => {
+    const raw = record?.[key]?.value ?? record?.[key] ?? null;
+    if (raw == null || raw === "") return null;
+    const parsed = Number(String(raw).replace(/,/g, "").replace("%", ""));
+    if (!Number.isFinite(parsed)) return null;
+    if (String(raw).includes("%")) return parsed / 100;
+    if (rate && parsed > 1 && parsed <= 100) return parsed / 100;
+    return parsed;
+  };
+  const recordText = (record, keys) => {
+    for (const key of keys) {
+      const value = record?.[key]?.value ?? record?.[key];
+      if (value != null && typeof value !== "object" && String(value).trim()) return String(value).trim();
+    }
+    return "";
+  };
+  const domDescription = (spmd, index) => {
+    let node = null;
+    try { node = document.querySelector(`[data-spmd="${CSS.escape(spmd)}"]`); } catch (_) {}
+    if (!node) return { itemName: `点击区域-${index + 1}`, description: spmd };
+    const img = node.querySelector("img");
+    const description = img?.alt || img?.title || node.getAttribute("aria-label") ||
+      node.textContent?.replace(/\s+/g, " ").trim().slice(0, 80) || spmd;
+    const itemName = node.getAttribute("data-title") || node.getAttribute("title") || `点击区域-${index + 1}`;
+    return { itemName, description };
+  };
+  const buildDiagnosticRegistry = (response, resolver = {}) => {
+    const data = response?.data || {};
+    const blocks = Array.isArray(data.blockData) ? data.blockData : [];
+    const positions = Array.isArray(data.positionData) ? data.positionData : [];
+    const blockEntries = blocks.map((block, index) => {
+      const id = String(block?.id?.value || "");
+      const wid = id.split("_").pop() || `${index + 1}`;
+      const resolved = resolver.block?.(wid, block) || {};
+      return { id, wid, block, index, matched: resolved.matched !== false, ...resolved, positions: [] };
+    });
+    const blockById = new Map(blockEntries.map((entry) => [entry.id, entry]));
+    const blockByWid = new Map(blockEntries.map((entry) => [entry.wid, entry]));
+    const seenPositionIds = new Set();
+    const positionEntries = positions.map((position, index) => {
+      const id = String(position?.id?.value || "");
+      if (!id || seenPositionIds.has(id)) return null;
+      seenPositionIds.add(id);
+      const parts = id.split("_");
+      const prefix = parts.slice(0, 3).join("_");
+      const resolved = resolver.position?.(id, position) || {};
+      const block = blockById.get(prefix) || (resolved.floorId ? blockByWid.get(String(resolved.floorId)) : null);
+      const entry = {
+        id, prefix, position, index, blockId: block?.id || "", blockWid: block?.wid || "",
+        matched: resolved.matched !== false, ...resolved
+      };
+      if (block) block.positions.push(entry);
+      return entry;
+    }).filter(Boolean);
+    const domFloors = [...document.querySelectorAll("[id^='floorId-']")]
+      .filter((floor, index, list) => list.findIndex((item) => item.id === floor.id) === index);
+    const pageBlocks = domFloors.map((floor, pageIndex) => {
+      const wid = floor.id.replace("floorId-", "");
+      const apiEntry = blockByWid.get(wid);
+      if (apiEntry) {
+        apiEntry.pageIndex = pageIndex;
+        apiEntry.floor = floor;
+        return apiEntry;
+      }
+      const structureName = floor.getAttribute("data-title") ||
+        floor.querySelector("[class*='module-title'],[class*='title']")?.textContent?.replace(/\s+/g, " ").trim().slice(0, 80) ||
+        `模块-${pageIndex + 1}`;
+      return {
+        id: `dom_${wid}`, wid, block: null, index: blocks.length + pageIndex,
+        pageIndex, matched: true, floor, target: floor, structureName, positions: [],
+        missingApiData: true
+      };
+    });
+    return {
+      blocks: blockEntries,
+      positions: positionEntries,
+      pageBlocks,
+      visibleBlocks: pageBlocks,
+      visiblePositions: positionEntries.filter((entry) => entry.matched && entry.blockId),
+      unmatchedBlocks: blockEntries.filter((entry) => !entry.matched),
+      unmatchedPositions: positionEntries.filter((entry) => !entry.matched || !entry.blockId),
+      domPositionCount: new Set([...document.querySelectorAll("[data-spmd]")].map((node) => node.getAttribute("data-spmd")).filter(Boolean)).size
+    };
+  };
+  const relativePlacement = (target, floor) => {
+    if (!target || !floor) return "";
+    const targetRect = target.getBoundingClientRect();
+    const floorRect = floor.getBoundingClientRect();
+    if (!targetRect.width || !targetRect.height || !floorRect.width || !floorRect.height) return "";
+    const x = (targetRect.left + targetRect.width / 2 - floorRect.left) / floorRect.width;
+    const y = (targetRect.top + targetRect.height / 2 - floorRect.top) / floorRect.height;
+    if (y <= 0.3) return "顶部";
+    if (y >= 0.7) return "底部";
+    if (x <= 0.35) return "左侧";
+    if (x >= 0.65) return "右侧";
+    return "中部";
+  };
+  const domRegistryResolver = {
+    block: (wid, block) => {
+      const floor = document.querySelector(`#floorId-${CSS.escape(String(wid))}`);
+      const target = floor?.querySelector(".module-wrapper") || floor;
+      return {
+        matched: Boolean(target),
+        target,
+        structureName: recordText(block, ["name", "title", "moduleName", "blockName", "moduleTitle"]) ||
+          floor?.getAttribute("data-title") ||
+          floor?.querySelector("[class*='module-title']")?.textContent?.trim() || `模块-${wid}`
+      };
+    },
+    position: (id, _position) => {
+      let targets = [];
+      try { targets = [...document.querySelectorAll(`[data-spmd="${CSS.escape(id)}"]`)]; } catch (_) {}
+      const target = targets[0] || null;
+      const floor = target?.closest("[id^='floorId-']");
+      const floorId = floor?.id?.replace("floorId-", "") || "";
+      const img = target?.querySelector("img");
+      return {
+        matched: Boolean(target),
+        target,
+        targets,
+        floorId,
+        placement: relativePlacement(target, floor),
+        itemName: target?.getAttribute("data-gmname") || target?.getAttribute("data-title") || target?.getAttribute("title") || "",
+        description: img?.alt || img?.title || target?.getAttribute("aria-label") ||
+          target?.textContent?.replace(/\s+/g, " ").trim().slice(0, 80) || id
+      };
+    }
+  };
+  const CAROUSEL_COUNT_KEYS = [
+    "clickCnt", "clickUv", "lePayBuyerCnt", "leOrderByrCnt", "leOrderAmt",
+    "lePayAmt", "pageGuideCartByrCnt", "pageGuideCartCnt",
+    "guideItemDetailPv", "guideItemDetailUv"
+  ];
+  const combineCarouselPositions = (entries) => {
+    const groups = new Map();
+    const standalone = [];
+    const groupFor = (index) => {
+      if (!groups.has(index)) groups.set(index, { topTouchpoint: null, descendants: [] });
+      return groups.get(index);
+    };
+    entries.forEach((entry) => {
+      const suffix = entry.id.split("_").pop() || "";
+      let match = suffix.match(/^pop(\d+)$/);
+      if (match) {
+        groupFor(Number(match[1])).topTouchpoint = entry;
+        return;
+      }
+      match = suffix.match(/^lhzlb(\d+)$/);
+      if (match) {
+        groupFor(Number(match[1])).descendants.push({ entry, role: "轮播内容" });
+        return;
+      }
+      match = suffix.match(/^lb(\d)(.*)$/);
+      if (match) {
+        groupFor(Number(match[1])).descendants.push({ entry, role: "二级轮播内容" });
+        return;
+      }
+      match = suffix.match(/^lbtwo(\d+)lb(\d+)(.*)$/);
+      if (match) {
+        groupFor(Number(match[1])).descendants.push({
+          entry, role: "二级轮播内容", nested: true, innerIndex: Number(match[2])
+        });
+        return;
+      }
+      match = suffix.match(/^twopop(\d+)pop(\d+)$/);
+      if (match) {
+        groupFor(Number(match[1])).descendants.push({
+          entry, role: "二级轮播触点", nested: true, innerIndex: Number(match[2])
+        });
+        return;
+      }
+      standalone.push(entry);
+    });
+    const mergeEntries = (sourceEntries, baseEntry, itemName, hierarchy = {}) => {
+      const records = sourceEntries.map((entry) => entry.position);
+      const position = {};
+      CAROUSEL_COUNT_KEYS.forEach((key) => {
+        const values = records.map((record) => metricValue(record, key)).filter((value) => value != null);
+        if (values.length) position[key] = { value: values.reduce((sum, value) => sum + value, 0) };
+      });
+      const clickRateValues = records.map((record) => metricValue(record, "clickRate", true)).filter((value) => value != null);
+      if (clickRateValues.length) {
+        position.clickRate = { value: clickRateValues.reduce((sum, value) => sum + value, 0) };
+      }
+      const clickUv = metricValue(position, "clickUv");
+      const payUsers = metricValue(position, "lePayBuyerCnt");
+      if (clickUv != null && clickUv > 0 && payUsers != null) {
+        position.lePayRate = { value: payUsers / clickUv };
+      }
+      return {
+        ...baseEntry,
+        id: `${baseEntry.blockId}_${itemName.replace(/[^\w.-]+/g, "")}`,
+        position,
+        matched: sourceEntries.some((entry) => entry.matched),
+        target: baseEntry.target || sourceEntries.find((entry) => entry.target)?.target || null,
+        itemName,
+        combinedPositionIds: sourceEntries.map((entry) => entry.id),
+        sourceTargets: sourceEntries.flatMap((entry) =>
+          entry.targets?.length ? entry.targets : [entry.target]).filter(Boolean),
+        hierarchy
+      };
+    };
+    const combined = [];
+    [...groups.entries()].sort((a, b) => a[0] - b[0]).forEach(([index, group]) => {
+      const nestedDescendants = group.descendants.filter((item) => item.nested);
+      if (nestedDescendants.length) {
+        const innerGroups = new Map();
+        nestedDescendants.forEach((item) => {
+          if (!innerGroups.has(item.innerIndex)) innerGroups.set(item.innerIndex, { contents: [], touchpoints: [] });
+          const inner = innerGroups.get(item.innerIndex);
+          if (item.role === "二级轮播触点") inner.touchpoints.push(item.entry);
+          else inner.contents.push(item.entry);
+        });
+        [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner]) => {
+          if (!inner.contents.length) return;
+          const sourceEntries = [...inner.contents, ...inner.touchpoints];
+          combined.push(mergeEntries(
+            sourceEntries,
+            inner.contents[0],
+            `二级轮播内容-${index + 1}.${innerIndex + 1}`,
+            {
+              level1Group: index,
+              level2Group: innerIndex,
+              contentParts: inner.contents.length,
+              level2Touchpoints: inner.touchpoints.length
+            }
+          ));
+        });
+        group.descendants.filter((item) => !item.nested).forEach(({ entry }) => combined.push(entry));
+        return;
+      }
+      if (group.topTouchpoint && !group.descendants.length) {
+        combined.push(mergeEntries([group.topTouchpoint], group.topTouchpoint, `轮播内容-${index + 1}`, {
+          level1Group: index,
+          level1Touchpoints: 1,
+          descendants: 0,
+          synthesizedFromTouchpoint: true
+        }));
+        return;
+      }
+      if (!group.topTouchpoint) {
+        group.descendants.forEach(({ entry }) => combined.push(entry));
+        return;
+      }
+      const sourceEntries = [group.topTouchpoint, ...group.descendants.map(({ entry }) => entry)];
+      combined.push(mergeEntries(sourceEntries, group.topTouchpoint, `轮播内容-${index + 1}`, {
+          level1Group: index,
+          level1Touchpoints: 1,
+          descendants: group.descendants.length,
+          level2Touchpoints: group.descendants.filter((item) => item.role === "二级轮播触点").length,
+          level2Contents: group.descendants.filter((item) => item.role !== "二级轮播触点").length
+      }));
+    });
+    return [...combined, ...standalone].sort((a, b) => a.index - b.index);
+  };
+  const exportableCarouselPositions = (entries) => combineCarouselPositions(entries).filter((entry) => {
+    if (entry.combinedPositionIds?.length) return true;
+    const suffix = entry.id.split("_").pop() || "";
+    if (/^(pop\d+|twopop\d+pop\d+)$/.test(suffix)) return false;
+    if (/^close$/i.test(suffix)) return false;
+    return true;
+  });
+  const diagnosticRows = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
+    const data = response?.data || {};
+    const uv = deepMetric(data, ["uv", "UV", "pageUv", "pageUV", "visitorCount"]);
+    const rows = [];
+    registry.visibleBlocks.forEach((blockEntry) => {
+      const { block, index: blockIndex, structureName } = blockEntry;
+      const children = exportableCarouselPositions(blockEntry.positions);
+      const sourceRows = children.length ? children : [null];
+      sourceRows.forEach((positionEntry, positionIndex) => {
+        const position = positionEntry?.position || null;
+        const suffix = positionEntry?.id?.split("_").pop() || "";
+        const semanticName = (() => {
+          if (!positionEntry) return "模块整体";
+          if (children.length === 1 && !positionEntry.combinedPositionIds) return "单内容";
+          let match = suffix.match(/^lhzlb(\d+)$/);
+          if (match) return `轮播内容-${Number(match[1]) + 1}`;
+          match = suffix.match(/^lb(\d)(.*)$/);
+          if (match) return `二级轮播内容-${Number(match[1]) + 1}.${match[2] || "1"}`;
+          match = suffix.match(/^lbtwo(\d+)lb(.+)$/);
+          if (match) return `二级轮播内容-${Number(match[1]) + 1}.${match[2]}`;
+          match = suffix.match(/^twopop(\d+)pop(\d+)$/);
+          if (match) return `二级轮播触点-${Number(match[1]) + 1}.${Number(match[2]) + 1}`;
+          match = suffix.match(/^pop(\d+)$/);
+          if (match) return `一级轮播触点-${Number(match[1]) + 1}`;
+          return `子模块-${positionIndex + 1}`;
+        })();
+        const normalizedRow = SycmDataModel.normalizeRow({
+          structureName,
+          itemName: recordText(position, ["name", "title", "positionName", "itemName"]) ||
+            positionEntry?.itemName || semanticName,
+          description: "",
+          itemClickUsers: metricValue(position, "clickUv"),
+          itemPayUsers: metricValue(position, "lePayBuyerCnt"),
+          itemClickRate: metricValue(position, "clickRate", true),
+          itemPayConversionRate: metricValue(position, "lePayRate", true),
+          moduleClickUsers: metricValue(block, "clickUv"),
+          modulePayUsers: metricValue(block, "lePayBuyerCnt"),
+          moduleClickRate: metricValue(block, "clickRate", true),
+          moduleConversionRate: metricValue(block, "lePayRate", true),
+          uv
+        }, { source: "sycm-diagnostic", index: `${blockIndex}-${positionIndex}` });
+        const sourcePositionIds = positionEntry?.combinedPositionIds?.length
+          ? [...positionEntry.combinedPositionIds].sort()
+          : [positionEntry?.id || "__module"];
+        const previousStablePositionId = positionEntry?.hierarchy?.level1Group != null
+          ? `carousel:${positionEntry.hierarchy.level1Group}:${
+            positionEntry.hierarchy.level2Group ?? "single"
+          }`
+          : (positionEntry?.id || "__module");
+        const internalPositionId = positionEntry?.id?.startsWith(`${blockEntry.id}_`)
+          ? positionEntry.id.slice(blockEntry.id.length + 1)
+          : (positionEntry?.id || "__module");
+        const stablePositionId = positionEntry?.hierarchy?.level1Group != null
+          ? previousStablePositionId
+          : internalPositionId;
+        const stableBlockId = blockEntry.wid || blockEntry.id;
+        normalizedRow.legacyId = normalizedRow.id;
+        const previousStableId = SycmDataModel.stableId([blockEntry.id, previousStablePositionId]);
+        normalizedRow.id = SycmDataModel.stableId([stableBlockId, stablePositionId]);
+        normalizedRow.mappingAliases = [...new Set([normalizedRow.legacyId, previousStableId])]
+          .filter((id) => id && id !== normalizedRow.id);
+        normalizedRow.sourceBlockId = blockEntry.id;
+        normalizedRow.stableBlockId = stableBlockId;
+        normalizedRow.sourcePositionIds = sourcePositionIds;
+        normalizedRow.stablePositionId = stablePositionId;
+        rows.push(normalizedRow);
+      });
+    });
+    return rows;
+  };
+  const saveDiagnosticSnapshot = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
+    const rows = diagnosticRows(response, registry);
+    const rowIdCounts = rows.reduce((counts, row) => {
+      counts.set(row.id, (counts.get(row.id) || 0) + 1);
+      return counts;
+    }, new Map());
+    const audit = {
+      rawBlocks: registry.blocks.length,
+      rawPositions: registry.positions.length,
+      matchedBlocks: registry.visibleBlocks.length,
+      apiMatchedBlocks: registry.visibleBlocks.filter((entry) => !entry.missingApiData).length,
+      missingApiBlocks: registry.visibleBlocks.filter((entry) => entry.missingApiData).map((entry) => entry.wid),
+      matchedPositions: registry.visiblePositions.length,
+      domPositionCount: registry.domPositionCount,
+      rawIncludedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + entry.positions.length, 0),
+      includedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + exportableCarouselPositions(entry.positions).length, 0),
+      unmatchedBlockIds: registry.unmatchedBlocks.map((entry) => entry.id),
+      unmatchedPositionIds: registry.unmatchedPositions.map((entry) => entry.id),
+      excelRows: rows.length,
+      duplicateStableRowIds: [...rowIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id)
+    };
+    const snapshot = { ...metadata(), rows, networkRecords: 1, diagnosticRaw: response, audit };
+    lastSnapshot = snapshot;
+    chrome.storage.local.set({ sycmExportSnapshot: snapshot });
+    return snapshot;
+  };
+  const extractLegalityToken = () => {
+    const content = document.querySelector("[name='microdata']")?.getAttribute("content") || "";
+    const segment = content.split(";").find((item) => item.includes("legalityToken"));
+    return segment?.split("=")[1] || "";
+  };
+  const openSycmDetailWindow = async () => {
+    const iframe = document.querySelector("#flow-page-iframe") || document.querySelector("iframe");
+    if (!iframe?.src) throw new Error("没有找到装修诊断店铺预览地址");
+    const popup = window.open("about:blank", "sycm-loading",
+      `width=400,height=800,location=no,menubar=no,resizable=yes,status=no,screenY=80,screenX=${Math.max(0, screenX + outerWidth - 430)}`);
+    if (!popup) throw new Error("浏览器阻止了小窗口，请允许此网站弹出窗口");
+    popup.document.body.innerHTML = "<p style='font:14px sans-serif;padding:20px'>正在读取装修诊断数据…</p>";
+    try {
+      const url = new URL(iframe.src, location.href);
+      const pageUrl = new URL(url.href);
+      pageUrl.searchParams.set("isSycm", "true");
+      const token = extractLegalityToken();
+      if (!token) throw new Error("未读取到生意参谋 legalityToken");
+      const params = new URLSearchParams({
+        appType: "20",
+        dateRange: queryValue(location.href, "dateRange"),
+        dateType: queryValue(location.href, "dateType"),
+        pageId: queryValue(location.href, "pageId"),
+        pageType: queryValue(location.href, "pageType"),
+        spmb: queryValue(location.href, "spmb"),
+        type: "all",
+        _: String(Date.now()),
+        token
+      });
+      const requestUrl = `https://sycm.taobao.com/flow/v2/decorate/wl/getPageDetailData.json?${params}`;
+      const response = await fetch(requestUrl, {
+        credentials: "include"
+      });
+      const json = await response.json();
+      if (json?.code) throw new Error(json.message || `接口返回错误 ${json.code}`);
+      popup.name = JSON.stringify(json);
+      chrome.storage.local.set({
+        sycmDiagnosticRaw: json,
+        sycmDiagnosticContext: {
+          requestUrl,
+          pageId: queryValue(location.href, "pageId"),
+          pageType: queryValue(location.href, "pageType"),
+          capturedAt: new Date().toISOString()
+        }
+      });
+      popup.location.href = pageUrl.href;
+    } catch (error) {
+      popup.document.body.innerHTML = `<p style="font:14px sans-serif;padding:20px;color:#b42318">${String(error.message)}</p>`;
+      throw error;
+    }
+  };
+  const ensureSycmEntryButton = () => {
+    if (location.hostname !== "sycm.taobao.com") return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts++;
+      if (document.querySelector("#gm-sycm-btn-more-export")) {
+        clearInterval(timer);
+        return;
+      }
+      const ready = document.querySelector(".page-detail-content-wrapper") || document.querySelector("#flow-page-iframe");
+      if (ready) {
+        const button = document.createElement("button");
+        button.id = "gm-sycm-btn-more-export";
+        button.type = "button";
+        button.innerHTML = "<span>使用<br>插件<br>查看<br>数据</span>";
+        Object.assign(button.style, {
+          position: "fixed", zIndex: "2147483647", top: "12px", left: "0",
+          width: "48px", height: "108px", border: "2px solid #ff3b30", borderRadius: "8px",
+          background: "#0c65fd", color: "#fff", cursor: "pointer", fontSize: "14px",
+          fontWeight: "700", lineHeight: "22px", boxShadow: "0 2px 8px #0004"
+        });
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try { await openSycmDetailWindow(); }
+          catch (error) { alert(`打开诊断预览失败：${error.message}`); }
+          finally { button.disabled = false; }
+        });
+        document.documentElement.append(button);
+        clearInterval(timer);
+      } else if (attempts > 120) clearInterval(timer);
+    }, 500);
+  };
+  const previewMetricText = (record, key) => {
+    const value = metricValue(record, key, ["clickRate", "leOrderRate", "lePayRate"].includes(key));
+    if (value == null) return "";
+    return ["clickRate", "leOrderRate", "lePayRate"].includes(key) ? `${(value * 100).toFixed(2)}%` : Number(value).toLocaleString("zh-CN");
+  };
+  const renderDiagnosticMetric = (response, key) => {
+    document.querySelectorAll(".sycm-export-point,.sycm-export-block").forEach((node) => node.remove());
+    document.querySelectorAll(".sycmDecorateDOMPoint").forEach((node) => {
+      node.style.setProperty("display", "none", "important");
+    });
+    document.querySelectorAll(".sycmBlockPoint,.sycmDecorateSPMC").forEach((node) => {
+      node.style.setProperty("display", "none", "important");
+    });
+    const data = response?.data || {};
+    const registry = buildDiagnosticRegistry(response, domRegistryResolver);
+    registry.visibleBlocks.flatMap((entry) => combineCarouselPositions(entry.positions)).forEach((entry) => {
+      const position = entry.position;
+      const target = entry.target;
+      if (!target) return;
+      const sourceTargets = entry.sourceTargets || [target];
+      sourceTargets.forEach((node) => node.querySelectorAll(".sycmDecorateDOMPoint")
+        .forEach((badge) => badge.style.setProperty("display", "none", "important")));
+      if (getComputedStyle(target).position === "static") target.style.position = "relative";
+      const badge = document.createElement("div");
+      badge.className = "sycm-export-point";
+      badge.textContent = previewMetricText(position, key) || "0";
+      if (entry.combinedPositionIds) badge.title = `已合并：${entry.combinedPositionIds.join(" + ")}`;
+      Object.assign(badge.style, {
+        position: "absolute", top: "0", left: "0", padding: "4px 8px", fontSize: "12px",
+        color: "#fff", background: "#ff5722", zIndex: "2147483644", pointerEvents: "none"
+      });
+      target.append(badge);
+    });
+    (data.blockData || []).forEach((block) => {
+      const id = String(block?.id?.value || "");
+      const wid = id.split("_").pop();
+      const floor = document.querySelector(`#floorId-${CSS.escape(wid || "")}`);
+      const target = floor?.querySelector(".module-wrapper") || floor;
+      if (!target) return;
+      if (getComputedStyle(target).position === "static") target.style.position = "relative";
+      const frame = document.createElement("div");
+      frame.className = "sycm-export-block";
+      const value = previewMetricText(block, key) || "0";
+      frame.innerHTML = `<span>模块合计[${value}]</span><small style="display:none"> 模块id:${wid}</small>`;
+      Object.assign(frame.style, {
+        position: "absolute", inset: "0", border: "2px solid #03a9f4", boxSizing: "border-box",
+        zIndex: "2147483643", pointerEvents: "none"
+      });
+      Object.assign(frame.firstElementChild.style, {
+        position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%)",
+        padding: "5px 10px", fontSize: "12px", color: "#000", background: "#fff",
+        boxShadow: "0 0 10px #000", whiteSpace: "nowrap"
+      });
+      target.append(frame);
+    });
+    document.querySelectorAll("[id^='floorId-']").forEach((floor) => {
+      if (floor.querySelector(".sycm-export-block")) return;
+      const target = floor.querySelector(".module-wrapper") || floor;
+      if (getComputedStyle(target).position === "static") target.style.position = "relative";
+      const frame = document.createElement("div");
+      frame.className = "sycm-export-block sycm-export-block-no-api";
+      frame.innerHTML = "<span>模块合计[暂无诊断数据]</span>";
+      Object.assign(frame.style, {
+        position: "absolute", inset: "0", border: "2px dashed #f59e0b", boxSizing: "border-box",
+        zIndex: "2147483643", pointerEvents: "none"
+      });
+      Object.assign(frame.firstElementChild.style, {
+        position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%)",
+        padding: "5px 10px", fontSize: "12px", color: "#7c2d12", background: "#fff7ed",
+        boxShadow: "0 0 8px #0005", whiteSpace: "nowrap"
+      });
+      target.append(frame);
+    });
+  };
+  const initSycmDetailPreview = async () => {
+    if (location.hostname !== "market.m.taobao.com") return;
+    let response = null;
+    try {
+      let raw = window.name || "";
+      if (raw.includes("nameStorage:")) raw = decodeURIComponent(raw).split("nameStorage:")[1].split("?wm_referrer=")[0];
+      response = JSON.parse(raw);
+    } catch (_) {}
+    const stored = await chrome.storage.local.get(["sycmDiagnosticRaw", "sycmDiagnosticContext"]);
+    const currentPageId = queryValue(location.href, "pageId");
+    if (!response?.data?.blockData && stored.sycmDiagnosticContext?.pageId === currentPageId) {
+      response = stored.sycmDiagnosticRaw;
+    }
+    if (!response?.data?.blockData) return;
+    sycmDiagnosticData = response;
+    const wait = setInterval(() => {
+      if (!document.querySelector(".module-list-wrapper")) return;
+      clearInterval(wait);
+      let snapshot = null;
+      let lastSpmdCount = -1;
+      let stableTicks = 0;
+      const refreshSnapshot = () => {
+        const registry = buildDiagnosticRegistry(response, domRegistryResolver);
+        snapshot = saveDiagnosticSnapshot(response, registry);
+        return snapshot;
+      };
+      const refreshFromCurrentPage = async () => {
+        const context = (await chrome.storage.local.get("sycmDiagnosticContext")).sycmDiagnosticContext;
+        if (context?.pageId === queryValue(location.href, "pageId") && context?.requestUrl) {
+          const currentRequestUrl = new URL(context.requestUrl);
+          currentRequestUrl.searchParams.set("_", String(Date.now()));
+          const result = await chrome.runtime.sendMessage({
+            type: "REFRESH_DIAGNOSTIC_DATA",
+            requestUrl: currentRequestUrl.href
+          });
+          if (result?.ok && result.json?.data?.blockData) {
+            response = result.json;
+            sycmDiagnosticData = response;
+            await chrome.storage.local.set({
+              sycmDiagnosticRaw: response,
+              sycmDiagnosticContext: { ...context, capturedAt: new Date().toISOString() }
+            });
+          }
+        }
+        return refreshSnapshot();
+      };
+      refreshDiagnosticSnapshot = refreshFromCurrentPage;
+      const bar = document.createElement("div");
+      bar.id = "sycm-export-original-toolbar";
+      bar.innerHTML = `
+        <button data-key="auto">暂停自动轮播</button>
+        <button data-key="clickRate">点击率</button>
+        <button data-key="clickUv">点击人数</button>
+        <button class="active" data-key="clickCnt">点击量</button>
+        <select>
+          <option value="">查看引导数据</option>
+          <option value="leOrderByrCnt">引导下单买家</option>
+          <option value="leOrderAmt">引导下单金额</option>
+          <option value="leOrderRate">引导下单转化率</option>
+          <option value="lePayBuyerCnt">引导支付买家数</option>
+          <option value="lePayAmt">引导支付金额</option>
+          <option value="lePayRate">引导支付转化率</option>
+          <option value="pageGuideCartByrCnt">引导加购人数</option>
+        </select>
+        <span class="audit"></span>
+        <button data-action="diagnostic">诊断清单</button>
+        <button data-action="table">表格预览</button>
+        <button data-action="excel">填写文案并导出</button>`;
+      Object.assign(bar.style, {
+        position: "fixed", top: "0", left: "0", right: "0", zIndex: "2147483646",
+        display: "flex", gap: "5px", flexWrap: "wrap", padding: "6px",
+        background: "linear-gradient(90deg,#7f1d1d,#ef4444,#0866ff)", font: "12px sans-serif"
+      });
+      bar.querySelectorAll("button,select").forEach((node) => Object.assign(node.style, {
+        border: "0", borderRadius: "5px", padding: "6px 9px", color: "#fff",
+        background: node.dataset.action ? "#163d76" : "#bfbfbf", cursor: "pointer"
+      }));
+      const auditNode = bar.querySelector(".audit");
+      Object.assign(auditNode.style, { color: "#fff", padding: "6px 7px", background: "#0005", borderRadius: "5px" });
+      document.documentElement.append(bar);
+      const spacer = document.createElement("div");
+      spacer.id = "sycm-export-toolbar-spacer";
+      const toolbarHeight = Math.max(70, bar.getBoundingClientRect().height);
+      spacer.style.height = `${toolbarHeight}px`;
+      spacer.style.width = "100%";
+      spacer.style.pointerEvents = "none";
+      document.body.insertBefore(spacer, document.body.firstChild);
+      const moduleList = document.querySelector(".module-list-wrapper");
+      if (moduleList) {
+        moduleList.style.setProperty("margin-top", `${toolbarHeight}px`, "important");
+        moduleList.scrollIntoView({ block: "start" });
+        window.scrollBy(0, -toolbarHeight);
+      }
+      const updateAudit = () => {
+        if (!snapshot) return;
+        auditNode.textContent = `大模块 ${snapshot.audit.matchedBlocks}（接口有数据 ${snapshot.audit.apiMatchedBlocks}） · 子模块 ${snapshot.audit.includedPositions}（页面唯一节点 ${snapshot.audit.domPositionCount}，接口定位 ${snapshot.audit.matchedPositions}） · Excel ${snapshot.audit.excelRows} 行`;
+      };
+      const stabilizationTimer = setInterval(() => {
+        const currentCount = document.querySelectorAll("[data-spmd]").length;
+        if (currentCount === lastSpmdCount) stableTicks++;
+        else stableTicks = 0;
+        lastSpmdCount = currentCount;
+        if (stableTicks >= 3 || stableTicks === 0) {
+          refreshSnapshot();
+          updateAudit();
+        }
+        if (stableTicks >= 6) clearInterval(stabilizationTimer);
+      }, 500);
+      refreshSnapshot();
+      updateAudit();
+      bar.addEventListener("click", async (event) => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        if (button.dataset.key === "auto") {
+          for (let i = 1; i < 1000; i++) { clearInterval(i); clearTimeout(i); }
+          return;
+        }
+        if (button.dataset.key) {
+          await refreshFromCurrentPage();
+          updateAudit();
+          bar.querySelectorAll("button[data-key]").forEach((item) => { item.style.background = "#bfbfbf"; });
+          button.style.background = "#03a9f4";
+          renderDiagnosticMetric(response, button.dataset.key);
+        } else if (button.dataset.action === "table") {
+          await refreshFromCurrentPage();
+          updateAudit();
+          chrome.storage.local.set({ sycmExportSnapshot: snapshot }, () => {
+            chrome.runtime.sendMessage({ type: "OPEN_PREVIEW" });
+          });
+        } else if (button.dataset.action === "diagnostic") {
+          await refreshFromCurrentPage();
+          updateAudit();
+          const report = {
+            generatedAt: new Date().toISOString(),
+            pageUrl: location.href,
+            audit: snapshot.audit,
+            modules: buildDiagnosticRegistry(response, domRegistryResolver).visibleBlocks.map((entry) => ({
+              blockId: entry.id,
+              widgetId: entry.wid,
+              matchedOnPage: entry.matched,
+              structureName: entry.structureName,
+              positions: exportableCarouselPositions(entry.positions).map((position) => ({
+                positionId: position.id,
+                combinedPositionIds: position.combinedPositionIds || [],
+                matchedOnPage: position.matched,
+                itemName: position.itemName,
+                description: position.description
+              }))
+            }))
+          };
+          const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "装修诊断模块匹配清单.json";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+        } else if (button.dataset.action === "excel") {
+          await refreshFromCurrentPage();
+          updateAudit();
+          chrome.storage.local.set({ sycmExportSnapshot: snapshot }, () => {
+            chrome.runtime.sendMessage({ type: "OPEN_PREVIEW" });
+          });
+        }
+      });
+      bar.querySelector("select").addEventListener("change", async (event) => {
+        if (event.target.value) {
+          await refreshFromCurrentPage();
+          updateAudit();
+          renderDiagnosticMetric(response, event.target.value);
+        }
+      });
+      renderDiagnosticMetric(response, "clickCnt");
+    }, 300);
+  };
+  const collect = () => {
+    const networkRows = buffer.flatMap((entry) => SycmDataModel.extractRows(entry.payload, entry.url));
+    const rows = SycmDataModel.dedupe([...networkRows, ...domFallback()]);
+    lastSnapshot = { ...metadata(), rows, networkRecords: buffer.length };
+    return lastSnapshot;
+  };
+
+  const removeVisualPreview = () => {
+    visualPreview?.remove();
+    visualPreview = null;
+    document.documentElement.classList.remove("sycm-export-preview-active");
+  };
+  const moduleCandidates = () => {
+    const selectors = [
+      "[data-module-id]", "[data-widget-id]", "[data-modid]",
+      "[class*='module-wrap']", "[class*='module-item']", "[class*='shop-module']",
+      "section", "a[href]", "button", "[role='button']"
+    ];
+    const raw = [...new Set(selectors.flatMap((selector) => [...document.querySelectorAll(selector)]))];
+    return raw.filter((node) => {
+      if (node.closest("#sycm-export-visual-root")) return false;
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 48 || rect.height < 28 || rect.width > innerWidth * 1.2) return false;
+      if (rect.bottom < 0 || rect.top > document.documentElement.scrollHeight) return false;
+      return getComputedStyle(node).visibility !== "hidden" && getComputedStyle(node).display !== "none";
+    }).sort((a, b) => {
+      const ar = a.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      return (ar.top + scrollY) - (br.top + scrollY) || (ar.left + scrollX) - (br.left + scrollX);
+    }).filter((node, index, list) => {
+      const rect = node.getBoundingClientRect();
+      return !list.slice(0, index).some((previous) => {
+        const prev = previous.getBoundingClientRect();
+        return Math.abs(prev.left - rect.left) < 3 && Math.abs(prev.top - rect.top) < 3 &&
+          Math.abs(prev.width - rect.width) < 3 && Math.abs(prev.height - rect.height) < 3;
+      });
+    }).slice(0, 160);
+  };
+  const activateVisualPreview = (snapshot) => {
+    removeVisualPreview();
+    const root = document.createElement("div");
+    root.id = "sycm-export-visual-root";
+    const shadow = root.attachShadow({ mode: "open" });
+    shadow.innerHTML = `
+      <style>
+        :host{all:initial}.bar{position:fixed;z-index:2147483647;top:0;left:0;right:0;min-height:72px;padding:8px 14px;background:linear-gradient(90deg,#7c151c,#ec4b27 45%,#1268f3);color:#fff;font:13px "Microsoft YaHei UI",sans-serif;box-shadow:0 2px 10px #0005;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+        .title{font-size:16px;font-weight:700}.stat{padding:6px 9px;border-radius:6px;background:#ffffff2b}.check{display:flex;align-items:center;gap:5px}.actions{margin-left:auto;display:flex;gap:8px}
+        button{border:1px solid #fff8;border-radius:6px;padding:8px 12px;background:#fff;color:#164a9c;font-weight:700;cursor:pointer}button.close{background:#0003;color:#fff}
+        .layer{position:absolute;z-index:2147483645;inset:0;pointer-events:none}.box{position:absolute;border:2px solid #ff6b35;background:#ff6b3512;pointer-events:none;min-width:24px;min-height:20px}
+        .box.off{border-color:#94a3b8;background:#94a3b81a;opacity:.55}.tag{position:absolute;left:0;top:0;transform:translateY(-100%);max-width:230px;padding:4px 7px;background:#ff5a25;color:#fff;font:12px "Microsoft YaHei UI",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;cursor:pointer;border-radius:4px 4px 0 0}
+        .box.off .tag{background:#64748b}.tag input{vertical-align:middle;margin:0 5px 0 0}
+      </style>
+      <div class="bar">
+        <span class="title">页面数据预览</span>
+        <label class="check"><input class="all" type="checkbox" checked> 全选页面模块</label>
+        <span class="stat rows"></span><span class="stat selected"></span><span class="stat captured"></span>
+        <div class="actions"><button class="table">进入表格预览</button><button class="close">退出预览</button></div>
+      </div>
+      <div class="layer"></div>`;
+    document.documentElement.append(root);
+    document.documentElement.classList.add("sycm-export-preview-active");
+    const layer = shadow.querySelector(".layer");
+    const candidates = moduleCandidates();
+    const groupNames = [...new Set(snapshot.rows.map((row) => row.structureName || "未命名模块"))];
+    const boxes = candidates.map((node, index) => {
+      const name = groupNames[index] || node.getAttribute("aria-label") || node.textContent?.trim().slice(0, 28) || `页面区域 ${index + 1}`;
+      const box = document.createElement("div");
+      box.className = "box";
+      box.dataset.name = name;
+      box.innerHTML = `<label class="tag"><input type="checkbox" checked>${index + 1}. ${name}</label>`;
+      layer.append(box);
+      return { node, box, checkbox: box.querySelector("input"), name };
+    });
+    const position = () => boxes.forEach(({ node, box }) => {
+      const rect = node.getBoundingClientRect();
+      Object.assign(box.style, {
+        left: `${rect.left + scrollX}px`, top: `${rect.top + scrollY}px`,
+        width: `${rect.width}px`, height: `${rect.height}px`
+      });
+    });
+    const sync = () => {
+      const activeNames = new Set(boxes.filter((item) => item.checkbox.checked).map((item) => item.name));
+      boxes.forEach((item) => item.box.classList.toggle("off", !item.checkbox.checked));
+      if (groupNames.length) snapshot.rows.forEach((row) => {
+        if (activeNames.has(row.structureName)) row.selected = true;
+        else if (groupNames.includes(row.structureName)) row.selected = false;
+      });
+      shadow.querySelector(".selected").textContent = `已选 ${boxes.filter((item) => item.checkbox.checked).length}/${boxes.length} 个页面区域`;
+      const all = shadow.querySelector(".all");
+      const selectedCount = boxes.filter((item) => item.checkbox.checked).length;
+      all.checked = selectedCount === boxes.length && boxes.length > 0;
+      all.indeterminate = selectedCount > 0 && selectedCount < boxes.length;
+      chrome.storage.local.set({ sycmExportSnapshot: snapshot });
+    };
+    boxes.forEach((item) => item.checkbox.addEventListener("change", sync));
+    shadow.querySelector(".all").addEventListener("change", (event) => {
+      boxes.forEach((item) => { item.checkbox.checked = event.target.checked; });
+      sync();
+    });
+    shadow.querySelector(".table").addEventListener("click", () => {
+      chrome.storage.local.set({ sycmExportSnapshot: snapshot }, () => {
+        chrome.runtime.sendMessage({ type: "OPEN_PREVIEW" });
+      });
+    });
+    shadow.querySelector(".close").addEventListener("click", removeVisualPreview);
+    shadow.querySelector(".rows").textContent = `识别 ${snapshot.rows.length} 行诊断数据`;
+    shadow.querySelector(".captured").textContent = `接口 ${snapshot.networkRecords || 0} 条`;
+    addEventListener("scroll", position, { passive: true });
+    addEventListener("resize", position, { passive: true });
+    root.addEventListener("remove", () => {
+      removeEventListener("scroll", position);
+      removeEventListener("resize", position);
+    }, { once: true });
+    position();
+    sync();
+    visualPreview = root;
+    return { boxes: boxes.length };
+  };
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.source !== "SYCM_DECORATION_EXPORTER" || event.data?.type !== "NETWORK_DATA") return;
+    buffer.push(event.data);
+    if (buffer.length > 80) buffer.shift();
+  });
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "REFRESH_DIAGNOSTIC_SNAPSHOT") {
+      if (!refreshDiagnosticSnapshot) {
+        sendResponse({ ok: false, error: "当前店铺预览尚未完成初始化" });
+        return;
+      }
+      refreshDiagnosticSnapshot()
+        .then((snapshot) => sendResponse({ ok: true, rowCount: snapshot?.rows?.length || 0 }))
+        .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+      return true;
+    }
+    if (message?.type === "COLLECT_SYCM_DATA" || message?.type === "ACTIVATE_PAGE_PREVIEW") {
+      if (!TARGET_RE.test(location.hostname)) {
+        sendResponse({ ok: false, error: "当前页面不是支持的生意参谋或淘宝装修页面" });
+        return;
+      }
+      if (message.type === "ACTIVATE_PAGE_PREVIEW" && location.hostname === "sycm.taobao.com") {
+        ensureSycmEntryButton();
+        sendResponse({ ok: true, mode: "sycm-entry", rowCount: 0, networkRecords: buffer.length, pageRegions: 0 });
+        return;
+      }
+      if (message.type === "ACTIVATE_PAGE_PREVIEW" && location.hostname === "market.m.taobao.com") {
+        initSycmDetailPreview();
+        sendResponse({ ok: true, mode: "sycm-detail", rowCount: lastSnapshot?.rows?.length || 0, networkRecords: 1, pageRegions: 0 });
+        return;
+      }
+      const currentSnapshot = collect();
+      chrome.storage.local.get("sycmExportSnapshot", (stored) => {
+        const previous = stored.sycmExportSnapshot;
+        const snapshot = currentSnapshot.rows.length ? currentSnapshot :
+          (previous?.rows?.length ? { ...previous, pageUrl: location.href, pageTitle: document.title } : currentSnapshot);
+        lastSnapshot = snapshot;
+        chrome.storage.local.set({ sycmExportSnapshot: snapshot }, () => {
+          const pagePreview = message.type === "ACTIVATE_PAGE_PREVIEW" ? activateVisualPreview(snapshot) : { boxes: 0 };
+          sendResponse({ ok: true, rowCount: snapshot.rows.length, networkRecords: snapshot.networkRecords, pageRegions: pagePreview.boxes });
+        });
+      });
+      return true;
+    }
+    if (message?.type === "GET_LAST_SNAPSHOT") sendResponse({ ok: true, snapshot: lastSnapshot });
+  });
+  ensureSycmEntryButton();
+  initSycmDetailPreview();
+})();
