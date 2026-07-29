@@ -20,6 +20,8 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .upload-step { border: 2px solid #f59e0b; background: #fffbeb; box-shadow: 0 0 0 3px #fef3c7; }
 .upload-step .step-number { background: #d97706; }
 .upload-button { color: #fff; background: #d97706; }
+.confirm-button { color: #1d4ed8; background: #dbeafe; border: 1px solid #93c5fd; }
+.choice-divider { grid-column: 1 / -1; text-align: center; color: #92400e; font-size: .875rem; font-weight: 700; }
 .upload-step.dragover { background: #fef3c7; box-shadow: 0 0 0 5px #fde68a; }
 .upload-step.uploaded { border-color: #16a34a; background: #f0fdf4; box-shadow: 0 0 0 3px #dcfce7; }
 .result-step { border-top: 4px solid #15803d; }

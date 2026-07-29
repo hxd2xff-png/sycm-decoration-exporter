@@ -1,5 +1,6 @@
 const state = {
-  snapshot: null, rows: [], query: "", templateTextById: new Map(), templateOrder: [], templateFileName: ""
+  snapshot: null, rows: [], query: "", templateTextById: new Map(), templateOrder: [],
+  templateFileName: "", authorizationMode: ""
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -12,9 +13,11 @@ const els = {
   reload: document.querySelector("#reload"),
   downloadTemplate: document.querySelector("#downloadTemplate"),
   uploadZone: document.querySelector("#uploadZone"),
+  confirmDirect: document.querySelector("#confirmDirect"),
   uploadTemplate: document.querySelector("#uploadTemplate"),
   templateFile: document.querySelector("#templateFile"),
   uploadStatus: document.querySelector("#uploadStatus"),
+  conditionStatus: document.querySelector("#conditionStatus"),
   exportFinal: document.querySelector("#exportFinal"),
   validation: document.querySelector("#validation")
 };
@@ -32,6 +35,20 @@ const templateTextForRow = (row) => {
     if (text) return text;
   }
   return null;
+};
+const setAuthorizationMode = (mode, message) => {
+  state.authorizationMode = mode;
+  els.exportFinal.disabled = !mode;
+  els.conditionStatus.textContent = message || "需先确认当前文案，或成功上传模板";
+};
+const invalidateAuthorization = () => {
+  if (!state.authorizationMode) return;
+  state.templateTextById.clear();
+  state.templateOrder = [];
+  state.templateFileName = "";
+  els.uploadZone.classList.remove("uploaded");
+  els.uploadStatus.textContent = "A/B/C 已变更，请重新确认当前文案或重新上传模板";
+  setAuthorizationMode("", "");
 };
 const groups = () => {
   const map = new Map();
@@ -52,6 +69,7 @@ const syncGlobalSelection = () => {
   els.selectAll.indeterminate = selected > 0 && selected < state.rows.length;
 };
 const setCustom = (row, key, value) => {
+  invalidateAuthorization();
   if (key === "structureName") {
     state.rows.filter((item) => item.groupKey === row.groupKey).forEach((item) => {
       item.custom ||= {};
@@ -297,7 +315,9 @@ const acceptTemplate = async (file) => {
     els.uploadStatus.textContent = `已上传：${file.name}；匹配 ${matched}/${imported.length} 行${
       ordinalFallbackCount ? `，兼容旧模板 ${ordinalFallbackCount} 行` : ""
     }${missing ? `，缺失 ${missing} 行` : ""}`;
-    els.exportFinal.disabled = matched === 0;
+    setAuthorizationMode(matched > 0 ? "template" : "", matched > 0
+      ? "已上传修改模板，可以下载最终数据表"
+      : "");
     els.validation.textContent = missing
       ? `模板上传成功，但当前页面缺少 ${missing} 行；成品只导出成功匹配的行`
       : `模板上传并匹配成功，共 ${matched} 行`;
@@ -308,12 +328,37 @@ const acceptTemplate = async (file) => {
     state.templateOrder = [];
     state.templateFileName = "";
     els.uploadZone.classList.remove("uploaded");
-    els.exportFinal.disabled = true;
+    setAuthorizationMode("", "");
     els.uploadStatus.textContent = "上传失败，请重新选择本插件下载的文案模板";
     els.validation.textContent = String(error?.message || error);
     els.validation.className = "error";
   }
 };
+els.confirmDirect.addEventListener("click", () => {
+  const selected = state.rows.filter((row) => row.selected);
+  if (!selected.length) {
+    els.validation.textContent = "请至少选择一行后再确认当前文案";
+    els.validation.className = "error";
+    return;
+  }
+  state.templateTextById = new Map();
+  selected.forEach((row) => {
+    const text = {
+      structureName: String(row.custom?.structureName || row.structureName || "").trim(),
+      itemName: String(row.custom?.itemName || row.itemName || "").trim(),
+      description: String(row.custom?.description || row.description || "").trim()
+    };
+    mappingIdsForRow(row).forEach((id) => state.templateTextById.set(id, text));
+  });
+  state.templateOrder = selected.map((row) => row.id);
+  state.templateFileName = "";
+  els.uploadZone.classList.add("uploaded");
+  els.uploadStatus.textContent = `已确认当前窗口 A/B/C 文案，共 ${selected.length} 行`;
+  setAuthorizationMode("direct", "已确认当前文案，可以下载最终数据表");
+  els.validation.textContent = `当前文案确认成功，共 ${selected.length} 行`;
+  els.validation.className = "";
+  render();
+});
 els.uploadTemplate.addEventListener("click", () => els.templateFile.click());
 els.templateFile.addEventListener("change", () => acceptTemplate(els.templateFile.files?.[0]));
 ["dragenter", "dragover"].forEach((type) => els.uploadZone.addEventListener(type, (event) => {
@@ -326,6 +371,11 @@ els.templateFile.addEventListener("change", () => acceptTemplate(els.templateFil
 }));
 els.uploadZone.addEventListener("drop", (event) => acceptTemplate(event.dataTransfer?.files?.[0]));
 els.exportFinal.addEventListener("click", async () => {
+  if (!["direct", "template"].includes(state.authorizationMode)) {
+    els.validation.textContent = "请先确认当前 A/B/C 文案，或成功上传修改后的模板";
+    els.validation.className = "error";
+    return;
+  }
   els.exportFinal.disabled = true;
   els.validation.textContent = "正在从当前店铺预览重新抓取 D～L 数据…";
   els.validation.className = "";

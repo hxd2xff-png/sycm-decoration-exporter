@@ -144,6 +144,7 @@ assert.match(previewSource, /editableText\("structureName"\)[\s\S]*editableText\
 assert.match(previewSource, /text\[key\] \?\? ""/, "模板上传后的 A、B、C 必须使用用户填写值，C 列允许保持空白");
 assert.match(previewHtml, /id="downloadTemplate"[\s\S]*下载文案模板/, "Excel 预览窗口必须提供独立的文案模板下载入口");
 assert.match(previewHtml, /id="uploadTemplate"[\s\S]*上传改好模板/, "Excel 预览窗口必须提供醒目的模板上传入口");
+assert.match(previewHtml, /id="confirmDirect"[\s\S]*确认当前 A\/B\/C 文案/, "Excel 预览窗口必须允许直接确认已编辑的 A、B、C");
 assert.match(previewHtml, /id="exportFinal"[\s\S]*下载成品 Excel/, "最终数据表必须在 Excel 预览窗口下载");
 assert.match(previewCss, /\.upload-step \{[^}]*border: 2px solid #f59e0b/, "模板上传区域必须高亮显示");
 assert.match(previewSource, /_装修诊断_文案模板_/, "模板文件名必须明确标记为文案模板");
@@ -161,6 +162,10 @@ assert.match(previewSource, /row\.moduleClickUsers,[\s\S]*row\.modulePayUsers,[\
 assert.match(previewSource, /values\[11\] = index === 0 \? \(row\.uv \?\? null\) : \{ formula: "=\$L\$2" \}/, "文案模板 L2 必须写入当前UV，L3起使用绝对引用同步L2");
 assert.match(previewSource, /state\.templateOrder\.length \? display\(row\[key\], key\) : ""/, "下载模板前的预览 D～L 必须暂时留空");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC/, "下载最终数据表前必须从当前店铺预览重新抓取 D～L");
+assert.match(previewSource, /setAuthorizationMode\("direct", "已确认当前文案，可以下载最终数据表"\)/, "直接确认当前文案必须满足成品下载条件");
+assert.match(previewSource, /setAuthorizationMode\(matched > 0 \? "template" : ""/, "模板成功匹配必须满足成品下载条件");
+assert.match(previewSource, /if \(!\["direct", "template"\]\.includes\(state\.authorizationMode\)\)/, "成品下载只能由直接确认或模板上传两个条件之一授权");
+assert.match(previewSource, /const invalidateAuthorization = \(\) =>/, "确认后继续修改 A/B/C 必须取消下载授权");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT/, "后台必须把最终导出刷新请求发送到店铺预览窗口");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /state="veryHidden"/, "文案模板必须包含不可见的稳定 ID 映射工作表");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /propagateMergedColumn\(mainXml, mainRows, "A"\)/, "上传合并过 A 列的模板时必须把大模块名称还原到组内每一行");

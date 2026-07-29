@@ -22,13 +22,15 @@
     </article>
     <article id="uploadZone" class="workflow-step upload-step">
       <span class="step-number">2</span>
-      <div><strong>上传已修改模板</strong><small id="uploadStatus">请上传完成 A、B、C 文案修改的模板</small></div>
+      <div><strong>确认文案或上传模板</strong><small id="uploadStatus">二选一：确认窗口内A/B/C，或上传已修改模板</small></div>
       <input id="templateFile" type="file" accept=".xlsx" hidden>
+      <button id="confirmDirect" class="confirm-button">确认当前 A/B/C 文案</button>
+      <span class="choice-divider">或</span>
       <button id="uploadTemplate" class="upload-button">上传改好模板</button>
     </article>
     <article class="workflow-step result-step">
       <span class="step-number">3</span>
-      <div><strong>下载最终数据表</strong><small>D～L 写入最新抓取数据，成品文件与模板明确区分</small></div>
+      <div><strong>下载最终数据表</strong><small id="conditionStatus">需先确认当前文案，或成功上传模板</small></div>
       <button id="exportFinal" class="result-button" disabled>下载成品 Excel</button>
     </article>
   </section>
