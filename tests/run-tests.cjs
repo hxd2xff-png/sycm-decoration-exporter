@@ -234,8 +234,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.6", "发布版本必须为2.6.6");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.6"/, "内容脚本重注入守卫必须同步到2.6.6");
+assert.equal(manifest.version, "2.6.7", "发布版本必须为2.6.7");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.7"/, "内容脚本重注入守卫必须同步到2.6.7");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
