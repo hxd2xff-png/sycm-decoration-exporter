@@ -64,6 +64,12 @@
   };
   const canAuthorizeTemplate = ({ matched, pending }) =>
     Number(matched) > 0 && Number(pending) === 0;
+  const policyGate = ({ pending, busy = false }) => ({
+    blocked: Boolean(pending || busy),
+    message: busy
+      ? "正在按新口径重新读取页面数据…"
+      : (pending ? "轮播数据口径已修改，请先确认当前口径" : "")
+  });
   const editableValue = (row, key) =>
     own(row.custom, key) ? String(row.custom[key] ?? "") : String(row[key] ?? "");
 
@@ -74,6 +80,7 @@
     captureRows,
     compareCapture,
     canAuthorizeTemplate,
+    policyGate,
     editableValue
   };
 })();

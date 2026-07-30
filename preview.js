@@ -5,7 +5,9 @@ const state = {
   draftPolicy: SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT),
   confirmedPolicy: SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT),
   policyPending: false,
-  policyRefreshToken: 0
+  policyRefreshToken: 0,
+  policyBusy: false,
+  policyInitialized: false
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -27,6 +29,11 @@ const els = {
   uploadStatus: document.querySelector("#uploadStatus"),
   conditionStatus: document.querySelector("#conditionStatus"),
   exportFinal: document.querySelector("#exportFinal"),
+  carouselPolicy: document.querySelector("#carouselPolicy"),
+  mergeTouchpoints: document.querySelector("#mergeTouchpoints"),
+  standaloneTouchpoints: document.querySelector("#standaloneTouchpoints"),
+  confirmCarouselPolicy: document.querySelector("#confirmCarouselPolicy"),
+  carouselPolicyStatus: document.querySelector("#carouselPolicyStatus"),
   validation: document.querySelector("#validation")
 };
 
@@ -45,6 +52,10 @@ const templateTextForRow = (row) => {
   return null;
 };
 const setAuthorizationMode = (mode, message) => {
+  const policyGate = SycmPreviewState.policyGate({
+    pending: state.policyPending,
+    busy: state.policyBusy
+  });
   const pendingDifferenceCount = state.templateDifferences.filter(
     (difference) => !state.confirmedDifferenceGroups.has(difference.groupKey)
   ).length;
@@ -54,8 +65,32 @@ const setAuthorizationMode = (mode, message) => {
       matched: state.templateMatchedCount,
       pending: pendingDifferenceCount
     });
-  els.exportFinal.disabled = !state.authorizationMode || !templateReady;
-  els.conditionStatus.textContent = message || "需先确认当前文案，或成功上传模板";
+  els.downloadTemplate.disabled = policyGate.blocked;
+  els.confirmDirect.disabled = policyGate.blocked;
+  els.exportFinal.disabled = policyGate.blocked || !state.authorizationMode || !templateReady;
+  els.conditionStatus.textContent = policyGate.message || message || "需先确认当前文案，或成功上传模板";
+};
+const updatePolicyUi = () => {
+  const policy = SycmCarouselPolicy.normalize(state.draftPolicy);
+  const isDefault = SycmCarouselPolicy.isDefault(policy);
+  els.mergeTouchpoints.checked = policy.mergeTouchpoints;
+  els.standaloneTouchpoints.checked = policy.standaloneTouchpoints;
+  els.standaloneTouchpoints.disabled = policy.mergeTouchpoints || state.policyBusy;
+  els.mergeTouchpoints.disabled = state.policyBusy;
+  els.carouselPolicy.classList.toggle("pending", state.policyPending);
+  els.confirmCarouselPolicy.disabled = !state.policyPending || state.policyBusy;
+  els.confirmCarouselPolicy.textContent = state.policyPending
+    ? "确认当前口径"
+    : (isDefault ? "当前为默认口径" : "当前口径已确认");
+  els.carouselPolicyStatus.textContent = state.policyBusy
+    ? "正在按当前选择重新计算模块与行数…"
+    : (state.policyPending
+      ? "设置已修改，待确认；模板和数据生成暂不可用"
+      : (isDefault ? "默认口径已生效，无需确认" : "当前非默认口径已确认并生效"));
+  const existingStatus = els.conditionStatus.textContent.includes("轮播数据口径")
+    ? ""
+    : els.conditionStatus.textContent;
+  setAuthorizationMode(state.authorizationMode, existingStatus);
 };
 const invalidateAuthorization = () => {
   if (!state.authorizationMode) return;
@@ -289,6 +324,15 @@ const load = async () => {
   els.validation.textContent = "";
   const data = await chrome.storage.local.get("sycmExportSnapshot");
   state.snapshot = data.sycmExportSnapshot || null;
+  if (!state.policyInitialized) {
+    const snapshotPolicy = state.snapshot?.audit?.carouselPolicy;
+    if (snapshotPolicy) {
+      state.draftPolicy = SycmCarouselPolicy.normalize(snapshotPolicy);
+      state.confirmedPolicy = SycmCarouselPolicy.normalize(snapshotPolicy);
+    }
+    state.policyInitialized = true;
+    updatePolicyUi();
+  }
   state.rows = SycmPreviewState.groupRows((state.snapshot?.rows || []).map((row) => {
     const templateText = templateTextForRow(row);
     return {
@@ -316,6 +360,45 @@ const load = async () => {
     : "尚无采集结果，请返回目标页面点击插件进行采集";
   render();
 };
+const refreshForPolicy = async (policy) => {
+  const token = ++state.policyRefreshToken;
+  state.policyBusy = true;
+  updatePolicyUi();
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: "REFRESH_CURRENT_DIAGNOSTIC",
+      carouselPolicy: SycmCarouselPolicy.normalize(policy)
+    });
+    if (!result?.ok) throw new Error(result?.error || "页面数据重新读取失败");
+    if (token !== state.policyRefreshToken) return;
+    await load();
+  } catch (error) {
+    if (token !== state.policyRefreshToken) return;
+    els.validation.textContent = String(error?.message || error);
+    els.validation.className = "error";
+  } finally {
+    if (token === state.policyRefreshToken) {
+      state.policyBusy = false;
+      updatePolicyUi();
+    }
+  }
+};
+const applyDraftPolicy = async () => {
+  state.draftPolicy = SycmCarouselPolicy.normalize({
+    mergeTouchpoints: els.mergeTouchpoints.checked,
+    standaloneTouchpoints: els.standaloneTouchpoints.checked
+  });
+  if (SycmCarouselPolicy.isDefault(state.draftPolicy)) {
+    const changed = !SycmCarouselPolicy.equals(state.confirmedPolicy, state.draftPolicy);
+    state.confirmedPolicy = SycmCarouselPolicy.normalize(state.draftPolicy);
+    state.policyPending = false;
+    if (changed) invalidateAuthorization();
+  } else {
+    state.policyPending = !SycmCarouselPolicy.equals(state.draftPolicy, state.confirmedPolicy);
+  }
+  updatePolicyUi();
+  await refreshForPolicy(state.draftPolicy);
+};
 const safeFileName = (name) => name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
 const timestamp = () => {
   const d = new Date();
@@ -331,7 +414,19 @@ els.selectAll.addEventListener("change", () => {
 els.search.addEventListener("input", () => { state.query = els.search.value; render(); });
 els.reload.addEventListener("click", async () => {
   invalidateAuthorization();
-  await load();
+  await refreshForPolicy(state.policyPending ? state.draftPolicy : state.confirmedPolicy);
+});
+els.mergeTouchpoints.addEventListener("change", applyDraftPolicy);
+els.standaloneTouchpoints.addEventListener("change", applyDraftPolicy);
+els.confirmCarouselPolicy.addEventListener("click", async () => {
+  if (!state.policyPending || state.policyBusy) return;
+  state.confirmedPolicy = SycmCarouselPolicy.normalize(state.draftPolicy);
+  state.policyPending = false;
+  invalidateAuthorization();
+  updatePolicyUi();
+  await refreshForPolicy(state.confirmedPolicy);
+  els.validation.textContent = "轮播数据口径已确认；表格和后续模板将按当前口径生成";
+  els.validation.className = "";
 });
 const fixedRow = (row, text = null, includeMetrics = true) => {
   const editableText = (key) => text
@@ -350,6 +445,11 @@ const validateFixedRows = (fixedRows) => {
   return headerInvariant && fixedRows.every((row) => row.length === 12);
 };
 els.downloadTemplate.addEventListener("click", async () => {
+  if (state.policyPending || state.policyBusy) {
+    els.validation.textContent = "轮播数据口径已修改，请先确认当前口径";
+    els.validation.className = "error";
+    return;
+  }
   const selected = state.rows.filter((row) => row.selected);
   const duplicateIds = state.snapshot?.audit?.duplicateStableRowIds || [];
   if (duplicateIds.length) {
@@ -394,6 +494,7 @@ els.downloadTemplate.addEventListener("click", async () => {
       rows: templateRows,
       groupKeys: selected.map((row) => row.groupKey),
       mapping,
+      metadata: { carouselPolicy: state.confirmedPolicy },
       fileName: `${shopName}_装修诊断_文案模板_${timestamp()}.xlsx`
     });
     els.validation.textContent = `已下载文案模板 ${templateRows.length} 行；请只修改 A、B、C 列后上传`;
@@ -409,6 +510,10 @@ const acceptTemplate = async (file) => {
   els.validation.className = "";
   try {
     const imported = await SycmXlsxExporter.importTemplate(file, SycmDataModel.HEADERS);
+    if (imported.carouselPolicy &&
+        !SycmCarouselPolicy.equals(imported.carouselPolicy, state.confirmedPolicy)) {
+      throw new Error("上传模板的轮播数据口径与当前已确认口径不同，请切换并确认对应口径后再上传");
+    }
     const {
       resolved,
       differences,
@@ -477,6 +582,11 @@ const acceptTemplate = async (file) => {
   }
 };
 els.confirmDirect.addEventListener("click", () => {
+  if (state.policyPending || state.policyBusy) {
+    els.validation.textContent = "轮播数据口径已修改，请先确认当前口径";
+    els.validation.className = "error";
+    return;
+  }
   const selected = state.rows.filter((row) => row.selected);
   if (!selected.length) {
     els.validation.textContent = "请至少选择一行后再确认当前文案";
@@ -517,6 +627,11 @@ els.templateFile.addEventListener("change", () => acceptTemplate(els.templateFil
 }));
 els.uploadZone.addEventListener("drop", (event) => acceptTemplate(event.dataTransfer?.files?.[0]));
 els.exportFinal.addEventListener("click", async () => {
+  if (state.policyPending || state.policyBusy) {
+    els.validation.textContent = "轮播数据口径已修改，请先确认当前口径";
+    els.validation.className = "error";
+    return;
+  }
   if (!["direct", "template"].includes(state.authorizationMode)) {
     els.validation.textContent = "请先确认当前 A/B/C 文案，或成功上传修改后的模板";
     els.validation.className = "error";
@@ -533,6 +648,10 @@ els.exportFinal.addEventListener("click", async () => {
     });
     if (!refreshResult?.ok) throw new Error(refreshResult?.error || "未知错误");
     await load();
+    if (state.snapshot?.audit?.carouselPolicy &&
+        !SycmCarouselPolicy.equals(state.snapshot.audit.carouselPolicy, state.confirmedPolicy)) {
+      throw new Error("页面返回的轮播数据口径与当前确认口径不一致，已阻止导出");
+    }
     const comparison = SycmPreviewState.compareCapture(capture, state.rows);
     if (!comparison.ok) {
       const details = [
@@ -574,6 +693,7 @@ els.exportFinal.addEventListener("click", async () => {
       headers: SycmDataModel.HEADERS,
       rows: fixedRows,
       groupKeys: matchedRows.map((row) => row.groupKey),
+      metadata: { carouselPolicy: state.confirmedPolicy },
       fileName: `${shopName}_装修诊断_最终数据表_${timestamp()}.xlsx`
     });
     els.validation.textContent = `已导出成品 ${fixedRows.length} 行；A、H～K 已按大模块合并`;
@@ -586,4 +706,5 @@ els.exportFinal.addEventListener("click", async () => {
   }
 });
 
+updatePolicyUi();
 load();

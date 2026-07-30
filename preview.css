@@ -31,6 +31,17 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .result-step { border-top: 4px solid #15803d; }
 .result-step .step-number { background: #15803d; }
 .result-button { color: #fff; background: #15803d; }
+.carousel-policy { flex: 0 0 auto; min-height: 4.25rem; padding: .45rem 1rem; display: grid; grid-template-columns: 1fr; gap: .35rem .75rem; align-items: center; color: #1e3a5f; background: #eff6ff; border-bottom: 1px solid #bfdbfe; transition: background .15s, border-color .15s, box-shadow .15s; }
+.carousel-policy > strong { font-size: .82rem; }
+.policy-option { min-height: 44px; display: flex; align-items: center; gap: .4rem; font-size: .78rem; cursor: pointer; }
+.policy-option:has(input:disabled) { color: #64748b; cursor: default; }
+.policy-recommendation { width: max-content; padding: .18rem .45rem; border-radius: 999px; color: #1d4ed8; background: #dbeafe; font-size: .7rem; font-weight: 700; }
+.policy-confirm { min-height: 44px; padding: .45rem .75rem; color: #1d4ed8; background: #dbeafe; border: 1px solid #93c5fd; font-weight: 700; }
+.carousel-policy small { color: #64748b; font-size: .72rem; }
+.carousel-policy.pending { color: #9a3412; background: #fff7ed; border-color: #f97316; box-shadow: inset 4px 0 #ea580c; }
+.carousel-policy.pending .policy-recommendation { color: #9a3412; background: #ffedd5; }
+.carousel-policy.pending .policy-confirm { color: #fff; background: #ea580c; border-color: #c2410c; }
+.carousel-policy.pending small { color: #c2410c; font-weight: 700; }
 .toolbar { min-height: 2.75rem; padding: .35rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; background: #fff; border-bottom: 1px solid #dbe2ea; }
 .check { display: flex; gap: 7px; align-items: center; font-size: 13px; white-space: nowrap; }
 input[type="checkbox"] { width: 16px; height: 16px; accent-color: #305496; }
@@ -89,6 +100,9 @@ footer { min-height: 2rem; display: flex; justify-content: space-between; align-
   .upload-step { grid-template-columns: 1.75rem minmax(0, 1fr) minmax(0, 1fr); }
   .upload-step .confirm-button { grid-column: 2; }
   .upload-step .upload-button { grid-column: 3; }
+  .carousel-policy { min-height: 4.25rem; grid-template-columns: auto auto auto auto auto minmax(12rem, 1fr); padding-top: .3rem; padding-bottom: .3rem; }
+  .carousel-policy > strong,.policy-recommendation,.policy-confirm { white-space: nowrap; }
+  .carousel-policy small { text-align: right; }
   #search { margin-left: auto; width: 19.375rem; }
   .table-wrap { margin-left: 1rem; margin-right: 1rem; }
 }

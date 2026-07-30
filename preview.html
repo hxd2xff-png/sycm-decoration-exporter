@@ -34,6 +34,20 @@
       <button id="exportFinal" class="result-button" disabled>下载成品 Excel</button>
     </article>
   </section>
+  <section id="carouselPolicy" class="carousel-policy" aria-label="轮播数据口径设置">
+    <strong>轮播数据口径</strong>
+    <label class="policy-option">
+      <input id="mergeTouchpoints" type="checkbox" checked>
+      <span>触点数据合并到对应轮播内容</span>
+    </label>
+    <label class="policy-option">
+      <input id="standaloneTouchpoints" type="checkbox" checked disabled>
+      <span>关闭合并后，触点数据单独成行</span>
+    </label>
+    <span class="policy-recommendation">默认推荐</span>
+    <button id="confirmCarouselPolicy" class="policy-confirm" disabled>当前为默认口径</button>
+    <small id="carouselPolicyStatus">默认口径已生效，无需确认</small>
+  </section>
   <section class="toolbar">
     <label class="check"><input id="selectAll" type="checkbox" checked> 全部数据</label>
     <span class="required-note">A、B、C由工具默认填充，均可自定义</span>

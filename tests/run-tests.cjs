@@ -59,6 +59,12 @@ assert.equal(previewState.compareCapture(capturedRows, [
 ]).reordered, true, "最终刷新换序时必须提示重新确认");
 assert.equal(previewState.canAuthorizeTemplate({ matched: 0, pending: 0 }), false);
 assert.equal(previewState.canAuthorizeTemplate({ matched: 1, pending: 0 }), true);
+assert.deepEqual(
+  JSON.parse(JSON.stringify(previewState.policyGate({ pending: false }))),
+  { blocked: false, message: "" }
+);
+assert.equal(previewState.policyGate({ pending: true }).blocked, true);
+assert.match(previewState.policyGate({ pending: true }).message, /请先确认当前口径/);
 assert.equal(previewState.editableValue({ itemName: "默认", custom: { itemName: "" } }, "itemName"), "", "用户主动清空A/B/C必须保持空白");
 const carouselContext = {
   console,
@@ -388,8 +394,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.10", "发布版本必须为2.6.10");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.10"/, "内容脚本重注入守卫必须同步到2.6.10");
+assert.equal(manifest.version, "2.6.11", "发布版本必须为2.6.11");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.11"/, "内容脚本重注入守卫必须同步到2.6.11");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -463,6 +469,10 @@ assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\)
 assert.match(contentSource, /sycm-export-toolbar-spacer/, "顶部工具栏必须预留布局空间");
 const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC[\s\S]*carouselPolicy/, "Excel预览刷新必须携带当前轮播口径");
+assert.match(previewSource, /policyPending[\s\S]*downloadTemplate\.disabled/, "口径待确认时必须禁用模板下载");
+assert.match(previewSource, /policyPending[\s\S]*confirmDirect\.disabled/, "口径待确认时必须禁用A-B-C确认");
+assert.match(previewSource, /metadata: \{ carouselPolicy: state\.confirmedPolicy \}/, "下载模板必须写入已确认轮播口径");
+assert.match(previewSource, /imported\.carouselPolicy[\s\S]*SycmCarouselPolicy\.equals/, "上传模板必须核对轮播口径");
 const previewStateSource = fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8");
 const previewCss = fs.readFileSync(path.join(root, "preview.css"), "utf8");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const rowHeight = Math\.min\(120/, "多级轮播描述必须动态增加 Excel 行高");
@@ -623,7 +633,8 @@ assert.equal(stableMetadataResolved.differences[0].removed.length, 0);
         templateRow: 3, rowId: "row-2", stableBlockId: "block-1",
         stablePositionId: "position-2", groupIndex: 0, itemIndex: 1, groupSize: 2
       }
-    ]
+    ],
+    metadata: { carouselPolicy: { mergeTouchpoints: false, standaloneTouchpoints: true } }
   });
   const templateBuffer = Buffer.from(await templateBlob.arrayBuffer());
   fs.writeFileSync(path.join(__dirname, "generated-template-test.xlsx"), templateBuffer);
@@ -650,7 +661,9 @@ assert.equal(stableMetadataResolved.differences[0].removed.length, 0);
   assert.match(mappingSheet, /<t xml:space="preserve">稳定位置ID<\/t>/);
   assert.match(mappingSheet, /<t xml:space="preserve">block-1<\/t>/);
   assert.match(mappingSheet, /<t xml:space="preserve">position-2<\/t>/);
-  assert.match(mappingSheet, /<dimension ref="A1:G3"\/>/);
+  assert.match(mappingSheet, /<dimension ref="A1:I3"\/>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">轮播口径<\/t>/);
+  assert.match(mappingSheet, /&quot;mergeTouchpoints&quot;:false/);
   console.log("All data model, A-L mapping, and XLSX package tests passed.");
 })().catch((error) => {
   console.error(error);

@@ -61,10 +61,14 @@
   <autoFilter ref="A1:L${fixedRows.length + 1}"/>${mergeXml}
 </worksheet>`;
   };
-  const buildMappingSheet = (mapping) => {
+  const buildMappingSheet = (mapping, metadata = {}) => {
+    const carouselPolicy = metadata.carouselPolicy
+      ? JSON.stringify(metadata.carouselPolicy)
+      : "";
     const rows = [
       `<row r="1">${[
-        "模板行", "数据ID", "稳定大模块ID", "稳定位置ID", "大模块序号", "模块内序号", "模块行数"
+        "模板行", "数据ID", "稳定大模块ID", "稳定位置ID", "大模块序号", "模块内序号", "模块行数",
+        "轮播口径", carouselPolicy
       ].map((value, index) => cell(1, index, value, 1)).join("")}</row>`,
       ...mapping.map((entry, index) => {
         const r = index + 2;
@@ -81,7 +85,7 @@
     ];
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:G${mapping.length + 1}"/>
+  <dimension ref="A1:I${mapping.length + 1}"/>
   <sheetData>${rows.join("")}</sheetData>
 </worksheet>`;
   };
@@ -118,7 +122,7 @@
   const workbook = (hasMapping) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="装修诊断" sheetId="1" r:id="rId1"/>${hasMapping ? '<sheet name="_模板映射" sheetId="2" state="veryHidden" r:id="rId2"/>' : ""}</sheets><calcPr calcId="0" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>`;
   const workbookRels = (hasMapping) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>${hasMapping ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' : '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'}</Relationships>`;
 
-  const createXlsxBlob = async ({ headers, rows, groupKeys = [], mapping = [] }) => {
+  const createXlsxBlob = async ({ headers, rows, groupKeys = [], mapping = [], metadata = {} }) => {
     const hasMapping = mapping.length > 0;
     const zip = new JSZip();
     zip.file("[Content_Types].xml", contentTypes(hasMapping));
@@ -128,11 +132,11 @@
     xl.file("styles.xml", styles);
     xl.folder("_rels").file("workbook.xml.rels", workbookRels(hasMapping));
     xl.folder("worksheets").file("sheet1.xml", buildSheet(headers, rows, groupKeys));
-    if (hasMapping) xl.folder("worksheets").file("sheet2.xml", buildMappingSheet(mapping));
+    if (hasMapping) xl.folder("worksheets").file("sheet2.xml", buildMappingSheet(mapping, metadata));
     return zip.generateAsync({ type: "blob", compression: "DEFLATE" });
   };
-  const exportXlsx = async ({ headers, rows, groupKeys = [], mapping = [], fileName }) => {
-    const blob = await createXlsxBlob({ headers, rows, groupKeys, mapping });
+  const exportXlsx = async ({ headers, rows, groupKeys = [], mapping = [], metadata = {}, fileName }) => {
+    const blob = await createXlsxBlob({ headers, rows, groupKeys, mapping, metadata });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -215,6 +219,7 @@
       : [];
     const mainRows = sheetRows(mainXml, sharedStrings);
     const mappingRows = sheetRows(mappingXml, sharedStrings);
+    const mappingHeader = mappingRows.find((row) => row.number === 1)?.values || {};
     propagateMergedColumn(mainXml, mainRows, "A");
     const header = mainRows.find((row) => row.number === 1)?.values || {};
     ["A", "B", "C"].forEach((col, index) => {
@@ -253,6 +258,13 @@
     if (!rows.length) throw new Error("模板中没有可匹配的数据行");
     if (new Set(rows.map((row) => row.rowId)).size !== rows.length) {
       throw new Error("模板隐藏映射存在重复ID，请使用新版插件重新下载模板");
+    }
+    if (mappingHeader.H === "轮播口径" && mappingHeader.I) {
+      try {
+        rows.carouselPolicy = JSON.parse(mappingHeader.I);
+      } catch {
+        throw new Error("模板中的轮播数据口径信息已损坏，请重新下载模板");
+      }
     }
     return rows;
   };

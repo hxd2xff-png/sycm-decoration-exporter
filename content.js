@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.10") return;
-  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.10";
+  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.11") return;
+  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.11";
   const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
   const buffer = [];
   let lastSnapshot = null;
