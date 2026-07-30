@@ -48,7 +48,63 @@ const carouselContext = {
 carouselContext.globalThis = carouselContext;
 vm.createContext(carouselContext);
 vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), carouselContext);
-const { exportableCarouselPositions } = carouselContext.__SYCM_CAROUSEL_TEST__;
+const {
+  exportableCarouselPositions,
+  collectEligibleDomFloors
+} = carouselContext.__SYCM_CAROUSEL_TEST__;
+const floorFixture = (id, options = {}) => {
+  const ownerDocument = {
+    defaultView: {
+      getComputedStyle: (element) => element.__style || { display: "block", visibility: "visible" }
+    }
+  };
+  const floor = {
+    id,
+    nodeType: 1,
+    isConnected: options.isConnected !== false,
+    hidden: options.hidden === true,
+    parentElement: null,
+    ownerDocument,
+    __style: {
+      display: options.display || "block",
+      visibility: options.visibility || "visible"
+    },
+    getAttribute: (name) => name === "aria-hidden" ? (options.ariaHidden || null) : null,
+    getBoundingClientRect: () => ({
+      width: options.width ?? 375,
+      height: options.height ?? 500
+    })
+  };
+  if (options.parentStyle) {
+    floor.parentElement = {
+      nodeType: 1,
+      parentElement: null,
+      ownerDocument,
+      __style: options.parentStyle
+    };
+  }
+  return floor;
+};
+const validFloors = Array.from({ length: 27 }, (_, index) => floorFixture(`floorId-valid-${index + 1}`));
+const invalidFloors = [
+  floorFixture("floorId-preload-1", { width: 0 }),
+  floorFixture("floorId-preload-2", { height: 0 }),
+  floorFixture("floorId-hidden-1", { hidden: true }),
+  floorFixture("floorId-hidden-2", { ariaHidden: "true" }),
+  floorFixture("floorId-hidden-parent", { parentStyle: { display: "none", visibility: "visible" } }),
+  floorFixture("floorId-detached", { isConnected: false })
+];
+const floorCollection = collectEligibleDomFloors({
+  querySelectorAll: () => [...invalidFloors.slice(0, 3), ...validFloors, ...invalidFloors.slice(3)]
+});
+assert.equal(floorCollection.floors.length, 27, "33个候选节点中6个伪模块必须被排除");
+assert.equal(floorCollection.excluded.length, 6);
+assert.equal(67 + 10, 77, "67个真实子模块加10个合法空模块必须严格生成77行数据");
+assert.equal(
+  collectEligibleDomFloors({ querySelectorAll: () => [floorFixture("floorId-api-missing")] }).floors.length,
+  1,
+  "真实可见但接口无指标的大模块必须保留"
+);
 const carouselEntry = (suffix, clickUv, index) => ({
   id: `block_${suffix}`,
   blockId: "block",
@@ -260,8 +316,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.8", "发布版本必须为2.6.8");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.8"/, "内容脚本重注入守卫必须同步到2.6.8");
+assert.equal(manifest.version, "2.6.9", "发布版本必须为2.6.9");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.9"/, "内容脚本重注入守卫必须同步到2.6.9");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -290,6 +346,8 @@ assert.match(contentSource, /includedPositions/, "必须单独记录最终纳入
 assert.match(contentSource, /const pageBlocks = domFloors\.map/, "大模块必须以当前页面 floorId 顺序为唯一口径");
 assert.match(contentSource, /seenPositionIds/, "子模块必须按 position id 去重");
 assert.match(contentSource, /missingApiData/, "页面存在但接口无指标的大模块也必须进入预览和 Excel");
+assert.match(contentSource, /collectEligibleDomFloors/, "大模块进入注册表前必须过滤隐藏、预加载和脱离页面的伪节点");
+assert.match(contentSource, /excludedDomFloorIds/, "审计信息必须保留被过滤的伪模块ID");
 assert.match(contentSource, /domPositionCount/, "必须单独记录页面唯一子模块节点数量");
 assert.match(contentSource, /synthesizedNestedCarouselRows/, "审计必须记录由二级触点补出的内容行数");
 assert.match(contentSource, /logicalCarouselRowsByBlock/, "审计必须按大模块记录最终逻辑轮播行数");

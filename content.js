@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.8") return;
-  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.8";
+  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.9") return;
+  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.9";
   const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
   const buffer = [];
   let lastSnapshot = null;
@@ -102,6 +102,46 @@
     const itemName = node.getAttribute("data-title") || node.getAttribute("title") || `点击区域-${index + 1}`;
     return { itemName, description };
   };
+  const floorCandidateStatus = (floor) => {
+    if (!floor?.isConnected) return { eligible: false, reason: "disconnected" };
+    if (floor.hidden || floor.getAttribute?.("aria-hidden") === "true") {
+      return { eligible: false, reason: "hidden-attribute" };
+    }
+    let current = floor;
+    while (current?.nodeType === 1) {
+      const style = current.ownerDocument?.defaultView?.getComputedStyle?.(current) ||
+        globalThis.getComputedStyle?.(current);
+      if (style?.display === "none") return { eligible: false, reason: "display-none" };
+      if (style?.visibility === "hidden" || style?.visibility === "collapse") {
+        return { eligible: false, reason: "visibility-hidden" };
+      }
+      current = current.parentElement;
+    }
+    const rect = floor.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return { eligible: false, reason: "zero-layout-size" };
+    }
+    return { eligible: true, reason: "" };
+  };
+  const collectEligibleDomFloors = (root = document) => {
+    const floors = [];
+    const excluded = [];
+    const seenIds = new Set();
+    [...root.querySelectorAll("[id^='floorId-']")].forEach((floor) => {
+      const status = floorCandidateStatus(floor);
+      if (!status.eligible) {
+        excluded.push({ id: floor.id || "", reason: status.reason });
+        return;
+      }
+      if (seenIds.has(floor.id)) {
+        excluded.push({ id: floor.id || "", reason: "duplicate-id" });
+        return;
+      }
+      seenIds.add(floor.id);
+      floors.push(floor);
+    });
+    return { floors, excluded };
+  };
   const buildDiagnosticRegistry = (response, resolver = {}) => {
     const data = response?.data || {};
     const blocks = Array.isArray(data.blockData) ? data.blockData : [];
@@ -130,8 +170,8 @@
       if (block) block.positions.push(entry);
       return entry;
     }).filter(Boolean);
-    const domFloors = [...document.querySelectorAll("[id^='floorId-']")]
-      .filter((floor, index, list) => list.findIndex((item) => item.id === floor.id) === index);
+    const domFloorCandidates = collectEligibleDomFloors(document);
+    const domFloors = domFloorCandidates.floors;
     const pageBlocks = domFloors.map((floor, pageIndex) => {
       const wid = floor.id.replace("floorId-", "");
       const apiEntry = blockByWid.get(wid);
@@ -157,6 +197,8 @@
       visiblePositions: positionEntries.filter((entry) => entry.matched && entry.blockId),
       unmatchedBlocks: blockEntries.filter((entry) => !entry.matched),
       unmatchedPositions: positionEntries.filter((entry) => !entry.matched || !entry.blockId),
+      domFloorCandidates: domFloors.length + domFloorCandidates.excluded.length,
+      excludedDomFloors: domFloorCandidates.excluded,
       domPositionCount: new Set([...document.querySelectorAll("[data-spmd]")].map((node) => node.getAttribute("data-spmd")).filter(Boolean)).size
     };
   };
@@ -392,7 +434,12 @@
     return true;
   });
   if (globalThis.__SYCM_TEST_MODE__ && typeof chrome === "undefined") {
-    globalThis.__SYCM_CAROUSEL_TEST__ = { combineCarouselPositions, exportableCarouselPositions };
+    globalThis.__SYCM_CAROUSEL_TEST__ = {
+      combineCarouselPositions,
+      exportableCarouselPositions,
+      floorCandidateStatus,
+      collectEligibleDomFloors
+    };
     return;
   }
   const diagnosticRows = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
@@ -503,6 +550,9 @@
       logicalCarouselRowsByBlock,
       unmatchedBlockIds: registry.unmatchedBlocks.map((entry) => entry.id),
       unmatchedPositionIds: registry.unmatchedPositions.map((entry) => entry.id),
+      domFloorCandidates: registry.domFloorCandidates,
+      excludedDomFloors: registry.excludedDomFloors.length,
+      excludedDomFloorIds: registry.excludedDomFloors.map((entry) => entry.id),
       excelRows: rows.length,
       duplicateStableRowIds: [...rowIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id)
     };
@@ -763,7 +813,10 @@
       }
       const updateAudit = () => {
         if (!snapshot) return;
-        auditNode.textContent = `大模块 ${snapshot.audit.matchedBlocks}（接口有数据 ${snapshot.audit.apiMatchedBlocks}） · 子模块 ${snapshot.audit.includedPositions}（页面唯一节点 ${snapshot.audit.domPositionCount}，接口定位 ${snapshot.audit.matchedPositions}） · Excel ${snapshot.audit.excelRows} 行`;
+        const excludedFloorText = snapshot.audit.excludedDomFloors
+          ? `，已过滤伪模块 ${snapshot.audit.excludedDomFloors}`
+          : "";
+        auditNode.textContent = `大模块 ${snapshot.audit.matchedBlocks}（接口有数据 ${snapshot.audit.apiMatchedBlocks}${excludedFloorText}） · 子模块 ${snapshot.audit.includedPositions}（页面唯一节点 ${snapshot.audit.domPositionCount}，接口定位 ${snapshot.audit.matchedPositions}） · Excel ${snapshot.audit.excelRows} 行`;
       };
       const stabilizationTimer = setInterval(() => {
         const currentCount = document.querySelectorAll("[data-spmd]").length;
