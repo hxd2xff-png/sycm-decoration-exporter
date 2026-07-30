@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.4") return;
-  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.4";
+  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.5") return;
+  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.5";
   const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
   const buffer = [];
   let lastSnapshot = null;
@@ -290,17 +290,19 @@
           else inner.contents.push(item.entry);
         });
         [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner]) => {
-          if (!inner.contents.length) return;
+          const baseEntry = inner.contents[0] || inner.touchpoints[0];
+          if (!baseEntry) return;
           const sourceEntries = [...inner.contents, ...inner.touchpoints];
           combined.push(mergeEntries(
             sourceEntries,
-            inner.contents[0],
+            baseEntry,
             `二级轮播内容-${index + 1}.${innerIndex + 1}`,
             {
               level1Group: index,
               level2Group: innerIndex,
               contentParts: inner.contents.length,
-              level2Touchpoints: inner.touchpoints.length
+              level2Touchpoints: inner.touchpoints.length,
+              synthesizedFromTouchpoint: inner.contents.length === 0
             }
           ));
         });
@@ -338,6 +340,10 @@
     if (/^close$/i.test(suffix)) return false;
     return true;
   });
+  if (globalThis.__SYCM_TEST_MODE__ && typeof chrome === "undefined") {
+    globalThis.__SYCM_CAROUSEL_TEST__ = { combineCarouselPositions, exportableCarouselPositions };
+    return;
+  }
   const diagnosticRows = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
     const data = response?.data || {};
     const uv = deepMetric(data, ["uv", "UV", "pageUv", "pageUV", "visitorCount"]);
@@ -410,6 +416,17 @@
   };
   const saveDiagnosticSnapshot = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
     const rows = diagnosticRows(response, registry);
+    const logicalCarouselRowsByBlock = registry.visibleBlocks.map((entry) => {
+      const exportRows = exportableCarouselPositions(entry.positions);
+      return {
+        blockId: entry.id,
+        widgetId: entry.wid,
+        rowCount: exportRows.length,
+        synthesizedNestedRows: exportRows.filter((row) =>
+          row.hierarchy?.level2Group != null && row.hierarchy?.synthesizedFromTouchpoint
+        ).length
+      };
+    });
     const rowIdCounts = rows.reduce((counts, row) => {
       counts.set(row.id, (counts.get(row.id) || 0) + 1);
       return counts;
@@ -424,6 +441,11 @@
       domPositionCount: registry.domPositionCount,
       rawIncludedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + entry.positions.length, 0),
       includedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + exportableCarouselPositions(entry.positions).length, 0),
+      synthesizedNestedCarouselRows: logicalCarouselRowsByBlock.reduce(
+        (sum, entry) => sum + entry.synthesizedNestedRows,
+        0
+      ),
+      logicalCarouselRowsByBlock,
       unmatchedBlockIds: registry.unmatchedBlocks.map((entry) => entry.id),
       unmatchedPositionIds: registry.unmatchedPositions.map((entry) => entry.id),
       excelRows: rows.length,

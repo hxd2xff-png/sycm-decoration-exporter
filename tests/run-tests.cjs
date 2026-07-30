@@ -13,6 +13,70 @@ vm.runInContext(fs.readFileSync(path.join(root, "shared/template-matcher.js"), "
 vm.runInContext(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), context);
 
 const model = context.SycmDataModel;
+const carouselContext = {
+  console,
+  globalThis: null,
+  __SYCM_TEST_MODE__: true,
+  SycmDataModel: model
+};
+carouselContext.globalThis = carouselContext;
+vm.createContext(carouselContext);
+vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), carouselContext);
+const { exportableCarouselPositions } = carouselContext.__SYCM_CAROUSEL_TEST__;
+const carouselEntry = (suffix, clickUv, index) => ({
+  id: `block_${suffix}`,
+  blockId: "block",
+  index,
+  matched: true,
+  position: { clickUv: { value: clickUv }, lePayBuyerCnt: { value: 0 } }
+});
+const nestedSevenEntries = [];
+for (let innerIndex = 0; innerIndex < 7; innerIndex++) {
+  if (innerIndex < 6) {
+    nestedSevenEntries.push(carouselEntry(`lbtwo0lb${innerIndex}`, 10 + innerIndex, innerIndex * 2));
+  }
+  nestedSevenEntries.push(carouselEntry(`twopop0pop${innerIndex}`, 1, innerIndex * 2 + 1));
+}
+const nestedSevenRows = exportableCarouselPositions(nestedSevenEntries);
+assert.equal(nestedSevenRows.length, 7, "6个二级内容加第7个单独触点必须生成7行");
+assert.equal(nestedSevenRows[6].itemName, "二级轮播内容-1.7");
+assert.deepEqual(
+  Array.from(nestedSevenRows[6].combinedPositionIds),
+  ["block_twopop0pop6"],
+  "第7行必须只综合对应的二级触点"
+);
+assert.equal(nestedSevenRows[0].position.clickUv.value, 11, "二级内容与对应触点的点击人数必须相加");
+assert.equal(nestedSevenRows[6].position.clickUv.value, 1, "触点补出的内容行必须保留触点指标");
+assert.equal(nestedSevenRows[6].hierarchy.synthesizedFromTouchpoint, true);
+
+const multipartNestedRows = exportableCarouselPositions([
+  carouselEntry("lbtwo1lb0a", 2, 0),
+  carouselEntry("lbtwo1lb0b", 3, 1),
+  carouselEntry("twopop1pop0", 4, 2)
+]);
+assert.equal(multipartNestedRows.length, 1, "同一二级轮播的多个内容部件和触点只能综合成一行");
+assert.equal(multipartNestedRows[0].position.clickUv.value, 9);
+assert.equal(multipartNestedRows[0].hierarchy.contentParts, 2);
+
+const controlFilteringRows = exportableCarouselPositions([
+  carouselEntry("pop2", 5, 0),
+  carouselEntry("close", 100, 1)
+]);
+assert.equal(controlFilteringRows.length, 1, "一级触点应补出内容行，但close控件不得占行");
+assert.equal(controlFilteringRows[0].itemName, "轮播内容-3");
+assert.deepEqual(Array.from(controlFilteringRows[0].combinedPositionIds), ["block_pop2"]);
+
+const orderedNestedRows = exportableCarouselPositions([
+  carouselEntry("twopop2pop3", 1, 4),
+  carouselEntry("lbtwo0lb1", 1, 1),
+  carouselEntry("twopop0pop1", 1, 2),
+  carouselEntry("lbtwo2lb3", 1, 3)
+]);
+assert.deepEqual(
+  Array.from(orderedNestedRows, (entry) => entry.itemName),
+  ["二级轮播内容-1.2", "二级轮播内容-3.4"],
+  "多级轮播必须按一级、二级逻辑编号稳定输出且触点不单独占行"
+);
 assert.deepEqual(Array.from(model.HEADERS), [
   "店铺结构", "模块内容", "内容描述", "点击人数", "支付人数", "点击率",
   "引导支付转化率", "模块点击人数", "模块支付人数", "模块点击率", "模块转化率", "UV"
@@ -82,8 +146,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.4", "发布版本必须为2.6.4");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.4"/, "内容脚本重注入守卫必须同步到2.6.4");
+assert.equal(manifest.version, "2.6.5", "发布版本必须为2.6.5");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.5"/, "内容脚本重注入守卫必须同步到2.6.5");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -112,12 +176,15 @@ assert.match(contentSource, /const pageBlocks = domFloors\.map/, "大模块必�
 assert.match(contentSource, /seenPositionIds/, "子模块必须按 position id 去重");
 assert.match(contentSource, /missingApiData/, "页面存在但接口无指标的大模块也必须进入预览和 Excel");
 assert.match(contentSource, /domPositionCount/, "必须单独记录页面唯一子模块节点数量");
+assert.match(contentSource, /synthesizedNestedCarouselRows/, "审计必须记录由二级触点补出的内容行数");
+assert.match(contentSource, /logicalCarouselRowsByBlock/, "审计必须按大模块记录最终逻辑轮播行数");
 assert.match(contentSource, /\^pop\(\\d\+\)\$/, "必须识别一级轮播触点");
 assert.match(contentSource, /\^lhzlb\(\\d\+\)\$/, "必须识别一级轮播内容");
 assert.match(contentSource, /\^lb\(\\d\)\(\.\*\)\$/, "必须按首位编号把二级轮播内容归入一级触点");
 assert.match(contentSource, /\^lbtwo\(\\d\+\)lb\(\\d\+\)\(\.\*\)\$/, "多层轮播必须把二级索引与内容部件尾码分开识别");
 assert.match(contentSource, /\^twopop\(\\d\+\)pop\(\\d\+\)\$/, "必须识别二级轮播触点");
-assert.match(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有内容项才能生成 Excel 行");
+assert.doesNotMatch(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有twopop触点时不得丢弃对应内容行");
+assert.match(contentSource, /synthesizedFromTouchpoint: inner\.contents\.length === 0/, "缺少lbtwo内容节点时必须由同编号twopop触点补出二级轮播内容行");
 assert.match(contentSource, /const sourceEntries = \[\.\.\.inner\.contents, \.\.\.inner\.touchpoints\];/, "每个二级轮播内容必须与对应二级触点综合");
 assert.doesNotMatch(contentSource, /const sourceEntries = \[group\.topTouchpoint, \.\.\.inner\.contents/, "二级轮播行不得重复计入一级轮播触点");
 assert.match(contentSource, /`二级轮播内容-\$\{index \+ 1\}\.\$\{innerIndex \+ 1\}`/, "二级轮播 Excel 行必须保留两级序号");
