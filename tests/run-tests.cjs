@@ -10,9 +10,35 @@ context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/data-model.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), context);
 
 const model = context.SycmDataModel;
+const previewState = context.SycmPreviewState;
+const sameMetricModules = previewState.groupRows([
+  { id: "a-1", stableBlockId: "block-a", structureName: "同名", moduleClickUsers: 0 },
+  { id: "b-1", stableBlockId: "block-b", structureName: "同名", moduleClickUsers: 0 }
+]);
+assert.notEqual(sameMetricModules[0].groupKey, sameMetricModules[1].groupKey, "相邻同名同指标模块必须按稳定大模块ID分开");
+const capturedRows = previewState.captureRows([
+  { id: "row-1", stableBlockId: "block-a", itemName: "内容1", selected: true },
+  { id: "row-2", stableBlockId: "block-a", itemName: "内容2", selected: false }
+]);
+assert.equal(previewState.compareCapture(capturedRows, [
+  { id: "row-1", stableBlockId: "block-a", itemName: "内容1" },
+  { id: "row-2", stableBlockId: "block-a", itemName: "内容2" }
+]).ok, true);
+assert.equal(previewState.compareCapture(capturedRows, [
+  { id: "row-1", stableBlockId: "block-a", itemName: "内容1" },
+  { id: "row-3", stableBlockId: "block-a", itemName: "新增内容" }
+]).ok, false, "最终刷新新增或减少行时必须阻止静默导出");
+assert.equal(previewState.compareCapture(capturedRows, [
+  { id: "row-2", stableBlockId: "block-a", itemName: "内容2" },
+  { id: "row-1", stableBlockId: "block-a", itemName: "内容1" }
+]).reordered, true, "最终刷新换序时必须提示重新确认");
+assert.equal(previewState.canAuthorizeTemplate({ matched: 0, pending: 0 }), false);
+assert.equal(previewState.canAuthorizeTemplate({ matched: 1, pending: 0 }), true);
+assert.equal(previewState.editableValue({ itemName: "默认", custom: { itemName: "" } }, "itemName"), "", "用户主动清空A/B/C必须保持空白");
 const carouselContext = {
   console,
   globalThis: null,
@@ -234,8 +260,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.7", "发布版本必须为2.6.7");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.7"/, "内容脚本重注入守卫必须同步到2.6.7");
+assert.equal(manifest.version, "2.6.8", "发布版本必须为2.6.8");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.8"/, "内容脚本重注入守卫必须同步到2.6.8");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -302,6 +328,7 @@ assert.match(contentSource, /querySelectorAll\\?\("\[data-spmd\]"\)|querySelecto
 assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\);\s*chrome\.storage\.local\.set/, "进入表格预览前必须动态刷新当前页面数据和快照");
 assert.match(contentSource, /sycm-export-toolbar-spacer/, "顶部工具栏必须预留布局空间");
 const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
+const previewStateSource = fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8");
 const previewCss = fs.readFileSync(path.join(root, "preview.css"), "utf8");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const rowHeight = Math\.min\(120/, "多级轮播描述必须动态增加 Excel 行高");
 assert.match(previewSource, /\["structureName", "itemName", "description"\]\.includes\(key\)/, "A、B、C 三列必须允许用户编辑");
@@ -332,14 +359,15 @@ assert.match(previewSource, /difference\.added\.map/, "预览必须逐项显示�
 assert.match(previewSource, /difference\.removed\.map/, "预览必须逐项显示模板中减少的内容");
 assert.match(previewSource, /scrollIntoView\(\{ behavior: "smooth", block: "center" \}\)/, "差异项必须支持一键前往所属模块");
 assert.match(previewSource, /confirmedDifferenceGroups/, "每个结构差异模块必须单独确认");
-assert.match(previewSource, /mode === "template" && pendingDifferenceCount > 0/, "模板路径存在未确认差异时必须禁用最终下载");
+assert.match(previewSource, /SycmPreviewState\.canAuthorizeTemplate/, "模板路径必须同时校验匹配数和未确认差异");
 assert.match(previewSource, /state\.templateOrder = state\.rows\.filter\(\(row\) => row\.selected\)/, "最终导出行必须以当前页面预览行为唯一基准");
 assert.match(previewSource, /不进入预览和最终导出/, "模板减少行必须明确标记为不导出");
 assert.match(previewSource, /groupCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 A 列必须按相同大模块纵向合并");
 assert.match(previewSource, /moduleMetricCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 H～K 必须与导出文件按同一大模块纵向合并");
 assert.match(previewSource, /groupKeys: selected\.map\(\(row\) => row\.groupKey\)/, "模板合并范围必须使用稳定大模块分组键，不能依赖用户修改后的 A 列名称");
 assert.match(previewSource, /groupKeys: matchedRows\.map\(\(row\) => row\.groupKey\)/, "最终数据表合并范围必须使用稳定大模块分组键");
-assert.match(previewSource, /row\.moduleClickUsers,[\s\S]*row\.modulePayUsers,[\s\S]*row\.moduleClickRate,[\s\S]*row\.moduleConversionRate/, "同名大模块必须结合 H～K 指标识别真实分组边界，避免数据错位");
+assert.match(previewStateSource, /row\.stableBlockId \|\| row\.sourceBlockId/, "大模块必须优先使用稳定ID分组");
+assert.match(previewStateSource, /row\.moduleClickUsers,[\s\S]*row\.modulePayUsers,[\s\S]*row\.moduleClickRate,[\s\S]*row\.moduleConversionRate/, "旧快照缺少稳定ID时必须保留H～K兼容分组");
 assert.match(previewSource, /values\[11\] = index === 0 \? \(row\.uv \?\? null\) : \{ formula: "=\$L\$2" \}/, "文案模板 L2 必须写入当前UV，L3起使用绝对引用同步L2");
 assert.match(previewSource, /state\.templateOrder\.length \? display\(row\[key\], key\) : ""/, "下载模板前的预览 D～L 必须暂时留空");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC/, "下载最终数据表前必须从当前店铺预览重新抓取 D～L");
@@ -347,6 +375,11 @@ assert.match(previewSource, /setAuthorizationMode\("direct", "已确认当前文
 assert.match(previewSource, /setAuthorizationMode\(matched > 0 \? "template" : ""/, "模板成功匹配必须满足成品下载条件");
 assert.match(previewSource, /if \(!\["direct", "template"\]\.includes\(state\.authorizationMode\)\)/, "成品下载只能由直接确认或模板上传两个条件之一授权");
 assert.match(previewSource, /const invalidateAuthorization = \(\) =>/, "确认后继续修改 A/B/C 必须取消下载授权");
+assert.match(previewSource, /SycmPreviewState\.compareCapture\(capture, state\.rows\)/, "最终刷新后必须比较完整页面逻辑行集合");
+assert.match(previewSource, /invalidateAuthorization\(\);[\s\S]*row\.selected = rowBox\.checked/, "授权后改变行选择必须取消下载授权");
+assert.doesNotMatch(previewSource, /card\.innerHTML/, "模板及模块差异文案不得通过 innerHTML 注入");
+assert.match(previewSource, /jump\.disabled = !hasCurrentModule/, "当前页面已删除的模块不得提供无效跳转");
+assert.match(previewSource, /try \{[\s\S]*REFRESH_CURRENT_DIAGNOSTIC[\s\S]*\} catch \(error\)[\s\S]*\} finally \{/, "最终导出必须捕获异常并恢复按钮状态");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT/, "后台必须把最终导出刷新请求发送到店铺预览窗口");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /state="veryHidden"/, "文案模板必须包含不可见的稳定 ID 映射工作表");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /propagateMergedColumn\(mainXml, mainRows, "A"\)/, "上传合并过 A 列的模板时必须把大模块名称还原到组内每一行");

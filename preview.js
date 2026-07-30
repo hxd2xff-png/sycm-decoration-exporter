@@ -1,7 +1,7 @@
 const state = {
   snapshot: null, rows: [], query: "", templateTextById: new Map(), templateOrder: [],
   templateFileName: "", authorizationMode: "", templateDifferences: [],
-  confirmedDifferenceGroups: new Set()
+  confirmedDifferenceGroups: new Set(), templateMatchedCount: 0, authorizedCapture: null
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -41,11 +41,16 @@ const templateTextForRow = (row) => {
   return null;
 };
 const setAuthorizationMode = (mode, message) => {
-  state.authorizationMode = mode;
   const pendingDifferenceCount = state.templateDifferences.filter(
     (difference) => !state.confirmedDifferenceGroups.has(difference.groupKey)
   ).length;
-  els.exportFinal.disabled = !mode || (mode === "template" && pendingDifferenceCount > 0);
+  state.authorizationMode = mode === "template" && state.templateMatchedCount <= 0 ? "" : mode;
+  const templateReady = state.authorizationMode !== "template" ||
+    SycmPreviewState.canAuthorizeTemplate({
+      matched: state.templateMatchedCount,
+      pending: pendingDifferenceCount
+    });
+  els.exportFinal.disabled = !state.authorizationMode || !templateReady;
   els.conditionStatus.textContent = message || "需先确认当前文案，或成功上传模板";
 };
 const invalidateAuthorization = () => {
@@ -55,6 +60,8 @@ const invalidateAuthorization = () => {
   state.templateFileName = "";
   state.templateDifferences = [];
   state.confirmedDifferenceGroups.clear();
+  state.templateMatchedCount = 0;
+  state.authorizedCapture = null;
   els.uploadZone.classList.remove("uploaded");
   els.uploadStatus.textContent = "A/B/C 已变更，请重新确认当前文案或重新上传模板";
   setAuthorizationMode("", "");
@@ -94,7 +101,7 @@ const inputCell = (row, key, groupStart) => {
   td.className = "text";
   const input = document.createElement("input");
   input.type = "text";
-  input.value = row.custom?.[key] || row[key] || "";
+  input.value = SycmPreviewState.editableValue(row, key);
   input.disabled = !["structureName", "itemName", "description"].includes(key);
   input.dataset.rowId = row.id;
   input.dataset.key = key;
@@ -119,7 +126,7 @@ const jumpToGroup = (groupKey) => {
 const confirmDifferenceGroup = (groupKey) => {
   state.confirmedDifferenceGroups.add(groupKey);
   const pending = pendingDifferenceCount();
-  setAuthorizationMode("template", pending
+  setAuthorizationMode(state.authorizationMode, pending
     ? `还有 ${pending} 个差异模块待确认`
     : "全部结构差异已确认，可以下载最终数据表");
   render();
@@ -137,19 +144,35 @@ const renderDifferences = () => {
     if (state.confirmedDifferenceGroups.has(difference.groupKey)) card.classList.add("confirmed");
     const addedNames = difference.added.map((entry) => entry.itemName || "未命名内容");
     const removedNames = difference.removed.map((entry) => entry.itemName || "未命名内容");
-    card.innerHTML = `
-      <div class="difference-copy">
-        <strong>${difference.moduleName}</strong>
-        <span>模板 ${difference.templateCount} 行 → 当前页面 ${difference.pageCount} 行</span>
-        ${addedNames.length ? `<small class="added-text">新增：${addedNames.join("、")}</small>` : ""}
-        ${removedNames.length ? `<small class="removed-text">减少：${removedNames.join("、")}（不导出）</small>` : ""}
-      </div>
-      <div class="difference-actions"></div>`;
-    const actions = card.querySelector(".difference-actions");
+    const copy = document.createElement("div");
+    copy.className = "difference-copy";
+    const moduleName = document.createElement("strong");
+    moduleName.textContent = difference.moduleName;
+    const counts = document.createElement("span");
+    counts.textContent = `模板 ${difference.templateCount} 行 → 当前页面 ${difference.pageCount} 行`;
+    copy.append(moduleName, counts);
+    if (addedNames.length) {
+      const added = document.createElement("small");
+      added.className = "added-text";
+      added.textContent = `新增：${addedNames.join("、")}`;
+      copy.append(added);
+    }
+    if (removedNames.length) {
+      const removed = document.createElement("small");
+      removed.className = "removed-text";
+      removed.textContent = `减少：${removedNames.join("、")}（不导出）`;
+      copy.append(removed);
+    }
+    const actions = document.createElement("div");
+    actions.className = "difference-actions";
+    card.append(copy, actions);
     const jump = document.createElement("button");
     jump.className = "compact-button jump-button";
     jump.textContent = "前往模块";
-    jump.addEventListener("click", () => jumpToGroup(difference.groupKey));
+    const hasCurrentModule = state.rows.some((row) => row.groupKey === difference.groupKey);
+    jump.disabled = !hasCurrentModule;
+    jump.title = hasCurrentModule ? "前往当前页面对应模块" : "该模块已从当前页面删除，无法定位";
+    if (hasCurrentModule) jump.addEventListener("click", () => jumpToGroup(difference.groupKey));
     actions.append(jump);
     const confirm = document.createElement("button");
     confirm.className = "compact-button confirm-difference";
@@ -184,6 +207,7 @@ const render = () => {
         groupBox.indeterminate = groupSelected > 0 && groupSelected < groupRows.length;
         groupBox.title = `选择“${name}”全部子模块`;
         groupBox.addEventListener("change", () => {
+          invalidateAuthorization();
           groupRows.forEach((item) => { item.selected = groupBox.checked; });
           render();
         });
@@ -193,7 +217,11 @@ const render = () => {
       rowBox.type = "checkbox";
       rowBox.checked = row.selected;
       rowBox.title = "选择当前子模块";
-      rowBox.addEventListener("change", () => { row.selected = rowBox.checked; render(); });
+      rowBox.addEventListener("change", () => {
+        invalidateAuthorization();
+        row.selected = rowBox.checked;
+        render();
+      });
       selectTd.append(rowBox);
       if (row.warning) {
         const warning = document.createElement("span");
@@ -257,34 +285,24 @@ const load = async () => {
   els.validation.textContent = "";
   const data = await chrome.storage.local.get("sycmExportSnapshot");
   state.snapshot = data.sycmExportSnapshot || null;
-  let groupOrdinal = -1;
-  let previousGroupIdentity = Symbol("first");
-  state.rows = (state.snapshot?.rows || []).map((row) => {
+  state.rows = SycmPreviewState.groupRows((state.snapshot?.rows || []).map((row) => {
     const templateText = templateTextForRow(row);
     return {
       ...row,
-      groupKey: (() => {
-      const groupIdentity = JSON.stringify([
-        row.structureName,
-        row.moduleClickUsers,
-        row.modulePayUsers,
-        row.moduleClickRate,
-        row.moduleConversionRate
-      ]);
-      if (groupIdentity !== previousGroupIdentity) {
-        groupOrdinal++;
-        previousGroupIdentity = groupIdentity;
-      }
-      return `module-group-${groupOrdinal}`;
-      })(),
       selected: row.selected !== false,
       custom: {
-        structureName: templateText?.structureName || row.custom?.structureName || "",
-        itemName: templateText?.itemName || row.custom?.itemName || "",
-        description: templateText?.description || row.custom?.description || ""
+        structureName: templateText
+          ? String(templateText.structureName ?? "")
+          : SycmPreviewState.editableValue({ ...row, custom: row.custom || {} }, "structureName"),
+        itemName: templateText
+          ? String(templateText.itemName ?? "")
+          : SycmPreviewState.editableValue({ ...row, custom: row.custom || {} }, "itemName"),
+        description: templateText
+          ? String(templateText.description ?? "")
+          : SycmPreviewState.editableValue({ ...row, custom: row.custom || {} }, "description")
       }
     };
-  });
+  }));
   els.meta.textContent = state.snapshot
     ? `${state.snapshot.shopName} · ${new Date(state.snapshot.capturedAt).toLocaleString("zh-CN")} · ${
       state.snapshot.audit
@@ -302,15 +320,19 @@ const timestamp = () => {
 };
 
 els.selectAll.addEventListener("change", () => {
+  invalidateAuthorization();
   state.rows.forEach((row) => { row.selected = els.selectAll.checked; });
   render();
 });
 els.search.addEventListener("input", () => { state.query = els.search.value; render(); });
-els.reload.addEventListener("click", load);
+els.reload.addEventListener("click", async () => {
+  invalidateAuthorization();
+  await load();
+});
 const fixedRow = (row, text = null, includeMetrics = true) => {
   const editableText = (key) => text
     ? String(text[key] ?? "").trim()
-    : String(row.custom?.[key] || row[key] || "").trim();
+    : SycmPreviewState.editableValue(row, key).trim();
   return [
     editableText("structureName"),
     editableText("itemName"),
@@ -362,15 +384,20 @@ els.downloadTemplate.addEventListener("click", async () => {
     };
   });
   const shopName = safeFileName(state.snapshot?.shopName || "店铺");
-  await SycmXlsxExporter.exportXlsx({
-    headers: SycmDataModel.HEADERS,
-    rows: templateRows,
-    groupKeys: selected.map((row) => row.groupKey),
-    mapping,
-    fileName: `${shopName}_装修诊断_文案模板_${timestamp()}.xlsx`
-  });
-  els.validation.textContent = `已下载文案模板 ${templateRows.length} 行；请只修改 A、B、C 列后上传`;
-  els.validation.className = "";
+  try {
+    await SycmXlsxExporter.exportXlsx({
+      headers: SycmDataModel.HEADERS,
+      rows: templateRows,
+      groupKeys: selected.map((row) => row.groupKey),
+      mapping,
+      fileName: `${shopName}_装修诊断_文案模板_${timestamp()}.xlsx`
+    });
+    els.validation.textContent = `已下载文案模板 ${templateRows.length} 行；请只修改 A、B、C 列后上传`;
+    els.validation.className = "";
+  } catch (error) {
+    els.validation.textContent = `文案模板生成失败：${String(error?.message || error)}`;
+    els.validation.className = "error";
+  }
 });
 const acceptTemplate = async (file) => {
   if (!file) return;
@@ -398,6 +425,8 @@ const acceptTemplate = async (file) => {
     state.templateOrder = state.rows.filter((row) => row.selected).map((row) => row.id);
     state.templateFileName = file.name;
     const matched = resolved.filter(({ currentRow }) => currentRow).length;
+    state.templateMatchedCount = matched;
+    state.authorizedCapture = SycmPreviewState.captureRows(state.rows);
     const missing = imported.length - matched;
     const missingGroupText = missingGroups.length
       ? `；涉及：${missingGroups.slice(0, 4).join("、")}${missingGroups.length > 4 ? "等" : ""}`
@@ -434,6 +463,8 @@ const acceptTemplate = async (file) => {
     state.templateFileName = "";
     state.templateDifferences = [];
     state.confirmedDifferenceGroups.clear();
+    state.templateMatchedCount = 0;
+    state.authorizedCapture = null;
     els.uploadZone.classList.remove("uploaded");
     setAuthorizationMode("", "");
     els.uploadStatus.textContent = "上传失败，请重新选择本插件下载的文案模板";
@@ -451,9 +482,9 @@ els.confirmDirect.addEventListener("click", () => {
   state.templateTextById = new Map();
   selected.forEach((row) => {
     const text = {
-      structureName: String(row.custom?.structureName || row.structureName || "").trim(),
-      itemName: String(row.custom?.itemName || row.itemName || "").trim(),
-      description: String(row.custom?.description || row.description || "").trim()
+      structureName: SycmPreviewState.editableValue(row, "structureName").trim(),
+      itemName: SycmPreviewState.editableValue(row, "itemName").trim(),
+      description: SycmPreviewState.editableValue(row, "description").trim()
     };
     mappingIdsForRow(row).forEach((id) => state.templateTextById.set(id, text));
   });
@@ -461,6 +492,8 @@ els.confirmDirect.addEventListener("click", () => {
   state.templateFileName = "";
   state.templateDifferences = [];
   state.confirmedDifferenceGroups.clear();
+  state.templateMatchedCount = 0;
+  state.authorizedCapture = SycmPreviewState.captureRows(state.rows);
   els.uploadZone.classList.add("uploaded");
   els.uploadStatus.textContent = `已确认当前窗口 A/B/C 文案，共 ${selected.length} 行`;
   setAuthorizationMode("direct", "已确认当前文案，可以下载最终数据表");
@@ -485,48 +518,65 @@ els.exportFinal.addEventListener("click", async () => {
     els.validation.className = "error";
     return;
   }
-  els.exportFinal.disabled = true;
-  els.validation.textContent = "正在从当前店铺预览重新抓取 D～L 数据…";
-  els.validation.className = "";
-  const refreshResult = await chrome.runtime.sendMessage({ type: "REFRESH_CURRENT_DIAGNOSTIC" });
-  if (!refreshResult?.ok) {
-    els.exportFinal.disabled = false;
-    els.validation.textContent = `无法读取最新页面数据：${refreshResult?.error || "未知错误"}`;
+  const capture = state.authorizedCapture;
+  try {
+    els.exportFinal.disabled = true;
+    els.validation.textContent = "正在从当前店铺预览重新抓取 D～L 数据…";
+    els.validation.className = "";
+    const refreshResult = await chrome.runtime.sendMessage({ type: "REFRESH_CURRENT_DIAGNOSTIC" });
+    if (!refreshResult?.ok) throw new Error(refreshResult?.error || "未知错误");
+    await load();
+    const comparison = SycmPreviewState.compareCapture(capture, state.rows);
+    if (!comparison.ok) {
+      const details = [
+        ...comparison.added.map((entry) => `新增“${entry.label}”`),
+        ...comparison.removed.map((entry) => `减少“${entry.label}”`),
+        ...comparison.moved.map((entry) => `移动“${entry.label}”`),
+        ...(comparison.reordered ? ["模块或内容顺序变化"] : [])
+      ];
+      invalidateAuthorization();
+      render();
+      throw new Error(`页面结构已变化：${details.slice(0, 6).join("、")}。请重新确认文案或上传模板`);
+    }
+    const selectedIds = new Set(capture?.selectedIds || []);
+    state.rows.forEach((row) => {
+      row.selected = selectedIds.has(SycmPreviewState.rowIdentity(row));
+    });
+    const currentByIdentity = new Map(state.rows.map((row) => [
+      SycmPreviewState.rowIdentity(row),
+      row
+    ]));
+    const matchedRows = (capture?.selectedIds || []).map((id) => currentByIdentity.get(id));
+    if (matchedRows.some((row) => !row) || matchedRows.length !== (capture?.selectedIds || []).length) {
+      invalidateAuthorization();
+      throw new Error("页面数据与确认时不一致，请重新确认后再导出");
+    }
+    const errors = SycmDataModel.validateRows(matchedRows);
+    if (errors.length) throw new Error(errors.slice(0, 3).join("；"));
+    const fixedRows = matchedRows.map((row) => fixedRow(
+      row,
+      templateTextForRow(row),
+      true
+    ));
+    if (!validateFixedRows(fixedRows)) {
+      throw new Error("A～L 固定列映射校验失败，已阻止导出");
+    }
+    els.validation.textContent = "校验通过，正在生成 Excel…";
+    const shopName = safeFileName(state.snapshot?.shopName || "店铺");
+    await SycmXlsxExporter.exportXlsx({
+      headers: SycmDataModel.HEADERS,
+      rows: fixedRows,
+      groupKeys: matchedRows.map((row) => row.groupKey),
+      fileName: `${shopName}_装修诊断_最终数据表_${timestamp()}.xlsx`
+    });
+    els.validation.textContent = `已导出成品 ${fixedRows.length} 行；A、H～K 已按大模块合并`;
+    els.validation.className = "";
+  } catch (error) {
+    els.validation.textContent = String(error?.message || error);
     els.validation.className = "error";
-    return;
+  } finally {
+    setAuthorizationMode(state.authorizationMode, els.conditionStatus.textContent);
   }
-  await load();
-  els.exportFinal.disabled = false;
-  const currentById = new Map(state.rows.flatMap((row) =>
-    mappingIdsForRow(row).map((id) => [id, row])
-  ));
-  const matchedRows = state.templateOrder.map((id) => currentById.get(id)).filter(Boolean);
-  const errors = SycmDataModel.validateRows(matchedRows);
-  if (errors.length) {
-    els.validation.textContent = errors.slice(0, 3).join("；");
-    els.validation.className = "error";
-    return;
-  }
-  const fixedRows = matchedRows.map((row) => fixedRow(
-    row,
-    templateTextForRow(row),
-    true
-  ));
-  if (!validateFixedRows(fixedRows)) {
-    els.validation.textContent = "A～L 固定列映射校验失败，已阻止导出";
-    els.validation.className = "error";
-    return;
-  }
-  els.validation.textContent = "校验通过，正在生成 Excel…";
-  els.validation.className = "";
-  const shopName = safeFileName(state.snapshot?.shopName || "店铺");
-  await SycmXlsxExporter.exportXlsx({
-    headers: SycmDataModel.HEADERS,
-    rows: fixedRows,
-    groupKeys: matchedRows.map((row) => row.groupKey),
-    fileName: `${shopName}_装修诊断_最终数据表_${timestamp()}.xlsx`
-  });
-  els.validation.textContent = `已导出成品 ${fixedRows.length} 行；A、H～K 已按大模块合并`;
 });
 
 load();

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "生意参谋装修诊断导出",
   "description": "采集生意参谋装修诊断模块数据，选择后按固定 A-L 列导出 Excel。",
-  "version": "2.6.7",
+  "version": "2.6.8",
   "permissions": ["activeTab", "storage", "scripting"],
   "host_permissions": [
     "https://sycm.taobao.com/*",
