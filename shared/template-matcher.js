@@ -44,6 +44,7 @@
       currentRow: directRows[index]
     }));
     let compatibilityCount = 0;
+    const templateToCurrentGroup = new Map();
 
     [...templateGroups.entries()].forEach(([templateGroupIndex, templateEntries]) => {
       const anchorIndexes = directGroupAnchors.get(templateGroupIndex);
@@ -63,6 +64,7 @@
         currentGroup = currentGroups[templateGroupIndex] || null;
       }
       if (!currentGroup) return;
+      templateToCurrentGroup.set(templateGroupIndex, currentGroup);
       const canUseItemOrdinal = templateEntries.length === currentGroup.rows.length;
       templateEntries.forEach(({ row: templateRow, index }) => {
         if (resolved[index].currentRow) return;
@@ -92,7 +94,82 @@
         templateRow.structureName || `第 ${Number(templateRow.groupIndex) + 1} 个大模块`
       )
     )];
-    return { resolved, compatibilityCount, missingGroups };
+    const matchedTemplateRows = new Set();
+    const matchedCurrentRows = new Set();
+    resolved.forEach(({ templateRow, currentRow }) => {
+      if (!currentRow) return;
+      matchedTemplateRows.add(templateRow);
+      matchedCurrentRows.add(currentRow);
+    });
+    const pageRows = currentRows.map((currentRow) => ({
+      currentRow,
+      templateRow: resolved.find((entry) => entry.currentRow === currentRow)?.templateRow || null
+    }));
+    const differences = [];
+    [...templateGroups.entries()].forEach(([templateGroupIndex, templateEntries]) => {
+      const currentGroup = templateToCurrentGroup.get(templateGroupIndex) || null;
+      const added = (currentGroup?.rows || [])
+        .filter((row) => !matchedCurrentRows.has(row))
+        .map((row) => ({
+          type: "added",
+          row,
+          itemName: row.itemName || "",
+          rowId: row.id || ""
+        }));
+      const removed = templateEntries
+        .map(({ row }) => row)
+        .filter((row) => !matchedTemplateRows.has(row))
+        .map((row) => ({
+          type: "removed",
+          templateRow: row,
+          itemName: row.itemName || "",
+          rowId: row.rowId || ""
+        }));
+      if (!added.length && !removed.length) return;
+      differences.push({
+        groupKey: currentGroup?.key || `template-group-${templateGroupIndex}`,
+        templateGroupIndex,
+        currentGroupIndex: currentGroup?.groupIndex ?? null,
+        stableBlockId: currentGroup?.stableBlockId ||
+          templateEntries.find(({ row }) => row.stableBlockId)?.row.stableBlockId || "",
+        moduleName: currentGroup?.rows[0]?.structureName ||
+          templateEntries[0]?.row?.structureName ||
+          `第 ${Number(templateGroupIndex) + 1} 个大模块`,
+        templateModuleName: templateEntries[0]?.row?.structureName || "",
+        templateCount: templateEntries.length,
+        pageCount: currentGroup?.rows.length || 0,
+        added,
+        removed
+      });
+    });
+    currentGroups
+      .filter((group) => ![...templateToCurrentGroup.values()].includes(group))
+      .forEach((group) => {
+        differences.push({
+          groupKey: group.key,
+          templateGroupIndex: null,
+          currentGroupIndex: group.groupIndex,
+          stableBlockId: group.stableBlockId,
+          moduleName: group.rows[0]?.structureName || `第 ${group.groupIndex + 1} 个大模块`,
+          templateModuleName: "",
+          templateCount: 0,
+          pageCount: group.rows.length,
+          added: group.rows.map((row) => ({
+            type: "added",
+            row,
+            itemName: row.itemName || "",
+            rowId: row.id || ""
+          })),
+          removed: []
+        });
+      });
+    differences.sort((a, b) =>
+      (a.currentGroupIndex ?? Number.MAX_SAFE_INTEGER) -
+      (b.currentGroupIndex ?? Number.MAX_SAFE_INTEGER) ||
+      (a.templateGroupIndex ?? Number.MAX_SAFE_INTEGER) -
+      (b.templateGroupIndex ?? Number.MAX_SAFE_INTEGER)
+    );
+    return { resolved, pageRows, differences, compatibilityCount, missingGroups };
   };
 
   globalThis.SycmTemplateMatcher = { resolveTemplateRows };

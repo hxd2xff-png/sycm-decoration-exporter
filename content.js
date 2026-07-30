@@ -212,6 +212,28 @@
   const combineCarouselPositions = (entries) => {
     const groups = new Map();
     const standalone = [];
+    const nestedTouchpointIndexes = new Map();
+    entries.forEach((entry) => {
+      const suffix = entry.id.split("_").pop() || "";
+      const match = suffix.match(/^twopop(\d+)pop(\d+)$/);
+      if (!match) return;
+      const outerIndex = Number(match[1]);
+      if (!nestedTouchpointIndexes.has(outerIndex)) nestedTouchpointIndexes.set(outerIndex, new Set());
+      nestedTouchpointIndexes.get(outerIndex).add(Number(match[2]));
+    });
+    const nestedContentIdentity = (outerIndex, suffix) => {
+      const knownIndexes = [...(nestedTouchpointIndexes.get(outerIndex) || [])]
+        .map(String)
+        .sort((a, b) => b.length - a.length || Number(a) - Number(b));
+      const knownPrefix = knownIndexes.find((index) => suffix.startsWith(index));
+      if (knownPrefix != null) {
+        return { innerIndex: Number(knownPrefix), partSuffix: suffix.slice(knownPrefix.length) };
+      }
+      const fallback = suffix.match(/^(\d)(.*)$/);
+      return fallback
+        ? { innerIndex: Number(fallback[1]), partSuffix: fallback[2] }
+        : null;
+    };
     const groupFor = (index) => {
       if (!groups.has(index)) groups.set(index, { topTouchpoint: null, descendants: [] });
       return groups.get(index);
@@ -233,10 +255,20 @@
         groupFor(Number(match[1])).descendants.push({ entry, role: "二级轮播内容" });
         return;
       }
-      match = suffix.match(/^lbtwo(\d+)lb(\d+)(.*)$/);
+      match = suffix.match(/^lbtwo(\d+)lb(.+)$/);
       if (match) {
+        const outerIndex = Number(match[1]);
+        const identity = nestedContentIdentity(outerIndex, match[2]);
+        if (!identity) {
+          standalone.push(entry);
+          return;
+        }
         groupFor(Number(match[1])).descendants.push({
-          entry, role: "二级轮播内容", nested: true, innerIndex: Number(match[2])
+          entry,
+          role: "二级轮播内容",
+          nested: true,
+          innerIndex: identity.innerIndex,
+          partSuffix: identity.partSuffix
         });
         return;
       }

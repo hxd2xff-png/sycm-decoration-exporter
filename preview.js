@@ -1,6 +1,7 @@
 const state = {
   snapshot: null, rows: [], query: "", templateTextById: new Map(), templateOrder: [],
-  templateFileName: "", authorizationMode: ""
+  templateFileName: "", authorizationMode: "", templateDifferences: [],
+  confirmedDifferenceGroups: new Set()
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -8,6 +9,9 @@ const els = {
   meta: document.querySelector("#meta"),
   summary: document.querySelector("#summary"),
   notice: document.querySelector("#notice"),
+  differencePanel: document.querySelector("#differencePanel"),
+  differenceTitle: document.querySelector("#differenceTitle"),
+  differenceList: document.querySelector("#differenceList"),
   selectAll: document.querySelector("#selectAll"),
   search: document.querySelector("#search"),
   reload: document.querySelector("#reload"),
@@ -38,7 +42,10 @@ const templateTextForRow = (row) => {
 };
 const setAuthorizationMode = (mode, message) => {
   state.authorizationMode = mode;
-  els.exportFinal.disabled = !mode;
+  const pendingDifferenceCount = state.templateDifferences.filter(
+    (difference) => !state.confirmedDifferenceGroups.has(difference.groupKey)
+  ).length;
+  els.exportFinal.disabled = !mode || (mode === "template" && pendingDifferenceCount > 0);
   els.conditionStatus.textContent = message || "需先确认当前文案，或成功上传模板";
 };
 const invalidateAuthorization = () => {
@@ -46,6 +53,8 @@ const invalidateAuthorization = () => {
   state.templateTextById.clear();
   state.templateOrder = [];
   state.templateFileName = "";
+  state.templateDifferences = [];
+  state.confirmedDifferenceGroups.clear();
   els.uploadZone.classList.remove("uploaded");
   els.uploadStatus.textContent = "A/B/C 已变更，请重新确认当前文案或重新上传模板";
   setAuthorizationMode("", "");
@@ -96,18 +105,77 @@ const inputCell = (row, key, groupStart) => {
   td.append(input);
   return td;
 };
+const differencesForGroup = (groupKey) =>
+  state.templateDifferences.filter((difference) => difference.groupKey === groupKey);
+const pendingDifferenceCount = () => state.templateDifferences.filter(
+  (difference) => !state.confirmedDifferenceGroups.has(difference.groupKey)
+).length;
+const jumpToGroup = (groupKey) => {
+  const target = document.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`);
+  target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  target?.classList.add("difference-focus");
+  window.setTimeout(() => target?.classList.remove("difference-focus"), 1800);
+};
+const confirmDifferenceGroup = (groupKey) => {
+  state.confirmedDifferenceGroups.add(groupKey);
+  const pending = pendingDifferenceCount();
+  setAuthorizationMode("template", pending
+    ? `还有 ${pending} 个差异模块待确认`
+    : "全部结构差异已确认，可以下载最终数据表");
+  render();
+};
+const renderDifferences = () => {
+  const differences = state.templateDifferences;
+  els.differencePanel.classList.toggle("hidden", !differences.length);
+  els.differenceList.replaceChildren();
+  if (!differences.length) return;
+  const pending = pendingDifferenceCount();
+  els.differenceTitle.textContent = `发现 ${differences.length} 个模块发生变化，${pending} 个待确认`;
+  differences.forEach((difference) => {
+    const card = document.createElement("article");
+    card.className = "difference-card";
+    if (state.confirmedDifferenceGroups.has(difference.groupKey)) card.classList.add("confirmed");
+    const addedNames = difference.added.map((entry) => entry.itemName || "未命名内容");
+    const removedNames = difference.removed.map((entry) => entry.itemName || "未命名内容");
+    card.innerHTML = `
+      <div class="difference-copy">
+        <strong>${difference.moduleName}</strong>
+        <span>模板 ${difference.templateCount} 行 → 当前页面 ${difference.pageCount} 行</span>
+        ${addedNames.length ? `<small class="added-text">新增：${addedNames.join("、")}</small>` : ""}
+        ${removedNames.length ? `<small class="removed-text">减少：${removedNames.join("、")}（不导出）</small>` : ""}
+      </div>
+      <div class="difference-actions"></div>`;
+    const actions = card.querySelector(".difference-actions");
+    const jump = document.createElement("button");
+    jump.className = "compact-button jump-button";
+    jump.textContent = "前往模块";
+    jump.addEventListener("click", () => jumpToGroup(difference.groupKey));
+    actions.append(jump);
+    const confirm = document.createElement("button");
+    confirm.className = "compact-button confirm-difference";
+    confirm.textContent = state.confirmedDifferenceGroups.has(difference.groupKey) ? "已确认" : "确认此模块";
+    confirm.disabled = state.confirmedDifferenceGroups.has(difference.groupKey);
+    confirm.addEventListener("click", () => confirmDifferenceGroup(difference.groupKey));
+    actions.append(confirm);
+    els.differenceList.append(card);
+  });
+};
 const render = () => {
   els.headers.innerHTML = `<th>选择</th>${SycmDataModel.HEADERS.map((header) => `<th>${header}</th>`).join("")}`;
   els.rows.replaceChildren();
   const fragment = document.createDocumentFragment();
-  for (const [, groupRows] of groups()) {
+  for (const [groupKey, groupRows] of groups()) {
     const name = groupRows[0]?.structureName || "未命名模块";
     const filtered = groupRows.filter(visible);
     if (!filtered.length) continue;
     const groupSelected = groupRows.filter((row) => row.selected).length;
     filtered.forEach((row, index) => {
       const tr = document.createElement("tr");
+      tr.dataset.groupKey = groupKey;
       if (index === 0) tr.classList.add("group-start");
+      if (differencesForGroup(groupKey).some((difference) =>
+        difference.added.some((entry) => entry.row === row || entry.rowId === row.id)
+      )) tr.classList.add("difference-added");
       const selectTd = document.createElement("td");
       if (index === 0) {
         const groupBox = document.createElement("input");
@@ -142,6 +210,12 @@ const render = () => {
         tr.append(groupCell);
       }
       tr.append(inputCell(row, "itemName", index === 0));
+      if (tr.classList.contains("difference-added")) {
+        const badge = document.createElement("span");
+        badge.className = "row-difference-badge added-badge";
+        badge.textContent = "当前页面新增";
+        tr.lastElementChild.append(badge);
+      }
       tr.append(inputCell(row, "description", index === 0));
       SycmDataModel.KEYS.slice(3).forEach((key) => {
         const isModuleMetric = ["moduleClickUsers", "modulePayUsers", "moduleClickRate", "moduleConversionRate"].includes(key);
@@ -157,8 +231,21 @@ const render = () => {
       });
       fragment.append(tr);
     });
+    differencesForGroup(groupKey).forEach((difference) => {
+      difference.removed.forEach((entry) => {
+        const removedRow = document.createElement("tr");
+        removedRow.className = "difference-removed";
+        removedRow.dataset.groupKey = groupKey;
+        const cell = document.createElement("td");
+        cell.colSpan = SycmDataModel.HEADERS.length + 1;
+        cell.textContent = `模板中“${entry.itemName || "未命名内容"}”在当前页面已减少，不进入预览和最终导出`;
+        removedRow.append(cell);
+        fragment.append(removedRow);
+      });
+    });
   }
   els.rows.append(fragment);
+  renderDifferences();
   syncGlobalSelection();
   const selected = state.rows.filter((row) => row.selected).length;
   const warnings = state.rows.filter((row) => row.warning).length;
@@ -293,6 +380,7 @@ const acceptTemplate = async (file) => {
     const imported = await SycmXlsxExporter.importTemplate(file, SycmDataModel.HEADERS);
     const {
       resolved,
+      differences,
       compatibilityCount: ordinalFallbackCount,
       missingGroups
     } = SycmTemplateMatcher.resolveTemplateRows({
@@ -301,11 +389,13 @@ const acceptTemplate = async (file) => {
       mappingIdsForRow
     });
     state.templateTextById = new Map();
+    state.templateDifferences = differences;
+    state.confirmedDifferenceGroups = new Set();
     resolved.forEach(({ templateRow, currentRow }) => {
       state.templateTextById.set(templateRow.rowId, templateRow);
       if (currentRow) mappingIdsForRow(currentRow).forEach((id) => state.templateTextById.set(id, templateRow));
     });
-    state.templateOrder = resolved.filter(({ currentRow }) => currentRow).map(({ currentRow }) => currentRow.id);
+    state.templateOrder = state.rows.filter((row) => row.selected).map((row) => row.id);
     state.templateFileName = file.name;
     const matched = resolved.filter(({ currentRow }) => currentRow).length;
     const missing = imported.length - matched;
@@ -325,18 +415,25 @@ const acceptTemplate = async (file) => {
     els.uploadStatus.textContent = `已上传：${file.name}；匹配 ${matched}/${imported.length} 行${
       ordinalFallbackCount ? `，兼容旧模板 ${ordinalFallbackCount} 行` : ""
     }${missing ? `，缺失 ${missing} 行` : ""}`;
+    const changedGroups = differences.length;
     setAuthorizationMode(matched > 0 ? "template" : "", matched > 0
-      ? "已上传修改模板，可以下载最终数据表"
+      ? (changedGroups
+        ? `发现 ${changedGroups} 个结构差异模块，请逐个确认`
+        : "已上传修改模板，可以下载最终数据表")
       : "");
-    els.validation.textContent = missing
-      ? `模板上传成功，但有 ${missing} 行未匹配${missingGroupText}；已阻止跨模块错配`
-      : `模板上传并匹配成功，共 ${matched} 行`;
-    els.validation.className = missing ? "error" : "";
+    els.validation.textContent = changedGroups
+      ? `模板上传成功；发现 ${changedGroups} 个模块与当前页面不同，请查看具体新增/减少内容并逐个确认`
+      : (missing
+        ? `模板上传成功，但有 ${missing} 行未匹配${missingGroupText}；已阻止跨模块错配`
+        : `模板上传并匹配成功，共 ${matched} 行`);
+    els.validation.className = changedGroups || missing ? "error" : "";
     render();
   } catch (error) {
     state.templateTextById.clear();
     state.templateOrder = [];
     state.templateFileName = "";
+    state.templateDifferences = [];
+    state.confirmedDifferenceGroups.clear();
     els.uploadZone.classList.remove("uploaded");
     setAuthorizationMode("", "");
     els.uploadStatus.textContent = "上传失败，请重新选择本插件下载的文案模板";
@@ -362,6 +459,8 @@ els.confirmDirect.addEventListener("click", () => {
   });
   state.templateOrder = selected.map((row) => row.id);
   state.templateFileName = "";
+  state.templateDifferences = [];
+  state.confirmedDifferenceGroups.clear();
   els.uploadZone.classList.add("uploaded");
   els.uploadStatus.textContent = `已确认当前窗口 A/B/C 文案，共 ${selected.length} 行`;
   setAuthorizationMode("direct", "已确认当前文案，可以下载最终数据表");

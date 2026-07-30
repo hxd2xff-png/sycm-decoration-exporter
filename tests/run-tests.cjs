@@ -49,6 +49,32 @@ assert.equal(nestedSevenRows[0].position.clickUv.value, 11, "二级内容与对�
 assert.equal(nestedSevenRows[6].position.clickUv.value, 1, "触点补出的内容行必须保留触点指标");
 assert.equal(nestedSevenRows[6].hierarchy.synthesizedFromTouchpoint, true);
 
+const nestedFourPlusThreeEntries = [];
+[
+  [0, 4],
+  [1, 3]
+].forEach(([outerIndex, innerCount]) => {
+  for (let innerIndex = 0; innerIndex < innerCount; innerIndex++) {
+    nestedFourPlusThreeEntries.push(
+      carouselEntry(`lbtwo${outerIndex}lb${innerIndex}0`, 10, nestedFourPlusThreeEntries.length),
+      carouselEntry(`lbtwo${outerIndex}lb${innerIndex}1`, 20, nestedFourPlusThreeEntries.length + 1),
+      carouselEntry(`twopop${outerIndex}pop${innerIndex}`, 1, nestedFourPlusThreeEntries.length + 2)
+    );
+  }
+});
+const nestedFourPlusThreeRows = exportableCarouselPositions(nestedFourPlusThreeEntries);
+assert.equal(nestedFourPlusThreeRows.length, 7, "4+3 个二级轮播内容必须严格合成 7 行");
+assert.deepEqual(
+  Array.from(nestedFourPlusThreeRows[0].combinedPositionIds),
+  ["block_lbtwo0lb00", "block_lbtwo0lb01", "block_twopop0pop0"],
+  "二级轮播的多个内容部件和对应触点必须综合到同一行"
+);
+assert.deepEqual(
+  Array.from(nestedFourPlusThreeRows[6].combinedPositionIds),
+  ["block_lbtwo1lb20", "block_lbtwo1lb21", "block_twopop1pop2"],
+  "第二组最后一个二级轮播也必须保持内容与触点对应"
+);
+
 const multipartNestedRows = exportableCarouselPositions([
   carouselEntry("lbtwo1lb0a", 2, 0),
   carouselEntry("lbtwo1lb0b", 3, 1),
@@ -181,7 +207,8 @@ assert.match(contentSource, /logicalCarouselRowsByBlock/, "审计必须按大模
 assert.match(contentSource, /\^pop\(\\d\+\)\$/, "必须识别一级轮播触点");
 assert.match(contentSource, /\^lhzlb\(\\d\+\)\$/, "必须识别一级轮播内容");
 assert.match(contentSource, /\^lb\(\\d\)\(\.\*\)\$/, "必须按首位编号把二级轮播内容归入一级触点");
-assert.match(contentSource, /\^lbtwo\(\\d\+\)lb\(\\d\+\)\(\.\*\)\$/, "多层轮播必须把二级索引与内容部件尾码分开识别");
+assert.match(contentSource, /nestedTouchpointIndexes/, "多层轮播必须先收集真实二级触点索引");
+assert.match(contentSource, /knownIndexes\.find\(\(index\) => suffix\.startsWith\(index\)\)/, "二级内容必须按已知触点索引最长前缀识别");
 assert.match(contentSource, /\^twopop\(\\d\+\)pop\(\\d\+\)\$/, "必须识别二级轮播触点");
 assert.doesNotMatch(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有twopop触点时不得丢弃对应内容行");
 assert.match(contentSource, /synthesizedFromTouchpoint: inner\.contents\.length === 0/, "缺少lbtwo内容节点时必须由同编号twopop触点补出二级轮播内容行");
@@ -231,6 +258,15 @@ assert.match(matcherSource, /group\.stableBlockId === stableBlockIds\[0\]/, "新
 assert.match(matcherSource, /String\(row\.stablePositionId \|\| ""\) === stablePositionId/, "新模板必须在对应大模块内用稳定位置ID恢复行");
 assert.match(matcherSource, /usedCurrentRows\.has\(ordinalCandidate\)/, "模块内补配不得重复占用当前页面行");
 assert.match(previewSource, /已阻止跨模块错配/, "模板结构变化时必须明确提示已阻止跨模块错配");
+assert.match(previewHtml, /id="differencePanel"/, "Excel 预览必须提供模板与当前页面差异面板");
+assert.match(previewSource, /state\.templateDifferences = differences/, "模板差异必须写入预览状态");
+assert.match(previewSource, /difference\.added\.map/, "预览必须逐项显示当前页面新增内容");
+assert.match(previewSource, /difference\.removed\.map/, "预览必须逐项显示模板中减少的内容");
+assert.match(previewSource, /scrollIntoView\(\{ behavior: "smooth", block: "center" \}\)/, "差异项必须支持一键前往所属模块");
+assert.match(previewSource, /confirmedDifferenceGroups/, "每个结构差异模块必须单独确认");
+assert.match(previewSource, /mode === "template" && pendingDifferenceCount > 0/, "模板路径存在未确认差异时必须禁用最终下载");
+assert.match(previewSource, /state\.templateOrder = state\.rows\.filter\(\(row\) => row\.selected\)/, "最终导出行必须以当前页面预览行为唯一基准");
+assert.match(previewSource, /不进入预览和最终导出/, "模板减少行必须明确标记为不导出");
 assert.match(previewSource, /groupCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 A 列必须按相同大模块纵向合并");
 assert.match(previewSource, /moduleMetricCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 H～K 必须与导出文件按同一大模块纵向合并");
 assert.match(previewSource, /groupKeys: selected\.map\(\(row\) => row\.groupKey\)/, "模板合并范围必须使用稳定大模块分组键，不能依赖用户修改后的 A 列名称");
@@ -253,14 +289,14 @@ assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const 
 const resolveTemplateRows = context.SycmTemplateMatcher.resolveTemplateRows;
 const idsForTestRow = (row) => [row.id, ...(row.mappingAliases || [])].filter(Boolean);
 const currentTemplateRows = [
-  { id: "today-a-1", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-1" },
-  { id: "today-a-2", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-2" },
-  { id: "today-b-1", groupKey: "group-b", stableBlockId: "block-b", stablePositionId: "position-1" }
+  { id: "today-a-1", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-1", structureName: "模块A", itemName: "内容A1" },
+  { id: "today-a-2", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-2", structureName: "模块A", itemName: "内容A2" },
+  { id: "today-b-1", groupKey: "group-b", stableBlockId: "block-b", stablePositionId: "position-1", structureName: "模块B", itemName: "内容B1" }
 ];
 const oldTemplateRows = [
-  { rowId: "yesterday-a-1", groupIndex: 0, itemIndex: 0, groupSize: 2, structureName: "模块A" },
-  { rowId: "yesterday-a-2", groupIndex: 0, itemIndex: 1, groupSize: 2, structureName: "模块A" },
-  { rowId: "yesterday-b-1", groupIndex: 1, itemIndex: 0, groupSize: 1, structureName: "模块B" }
+  { rowId: "yesterday-a-1", groupIndex: 0, itemIndex: 0, groupSize: 2, structureName: "模块A", itemName: "旧内容A1" },
+  { rowId: "yesterday-a-2", groupIndex: 0, itemIndex: 1, groupSize: 2, structureName: "模块A", itemName: "旧内容A2" },
+  { rowId: "yesterday-b-1", groupIndex: 1, itemIndex: 0, groupSize: 1, structureName: "模块B", itemName: "旧内容B1" }
 ];
 const oldTemplateResolved = resolveTemplateRows({
   imported: oldTemplateRows,
@@ -275,7 +311,7 @@ assert.deepEqual(
 
 const changedModuleRows = [
   ...currentTemplateRows.slice(0, 2),
-  { id: "today-a-3", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-3" },
+  { id: "today-a-3", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-3", structureName: "模块A", itemName: "内容A3" },
   currentTemplateRows[2]
 ];
 const changedModuleResolved = resolveTemplateRows({
@@ -287,6 +323,20 @@ assert.deepEqual(
   Array.from(changedModuleResolved.resolved, (entry) => entry.currentRow?.id || null),
   [null, null, "today-b-1"],
   "一个模块轮播数量变化时不得补配该模块，但后续模块必须保持正确边界"
+);
+assert.equal(changedModuleResolved.differences.length, 1, "只有发生结构变化的模块应进入差异清单");
+assert.equal(changedModuleResolved.differences[0].groupKey, "group-a");
+assert.equal(changedModuleResolved.differences[0].templateCount, 2);
+assert.equal(changedModuleResolved.differences[0].pageCount, 3);
+assert.deepEqual(
+  Array.from(changedModuleResolved.differences[0].added, (entry) => entry.itemName),
+  ["内容A1", "内容A2", "内容A3"],
+  "未能安全恢复旧模板行时，当前页面内容必须明确列为新增而不能错配"
+);
+assert.deepEqual(
+  Array.from(changedModuleResolved.differences[0].removed, (entry) => entry.itemName),
+  ["旧内容A1", "旧内容A2"],
+  "模板中无法匹配的内容必须明确列为减少"
 );
 
 const stableMetadataTemplateRows = oldTemplateRows.map((row, index) => ({
@@ -304,6 +354,13 @@ assert.deepEqual(
   ["today-a-1", "today-a-2", "today-b-1"],
   "新版模板必须使用稳定模块和位置ID跨日期匹配，且不受模块新增行影响"
 );
+assert.equal(stableMetadataResolved.differences.length, 1);
+assert.deepEqual(
+  Array.from(stableMetadataResolved.differences[0].added, (entry) => entry.itemName),
+  ["内容A3"],
+  "稳定ID已匹配的旧行不得重复显示为新增，只报告真正新增的具体内容"
+);
+assert.equal(stableMetadataResolved.differences[0].removed.length, 0);
 
 (async () => {
   const blob = await context.SycmXlsxExporter.createXlsxBlob({ headers: model.HEADERS, rows: fixed });
