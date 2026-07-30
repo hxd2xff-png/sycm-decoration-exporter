@@ -75,6 +75,26 @@ assert.deepEqual(
   "第二组最后一个二级轮播也必须保持内容与触点对应"
 );
 
+const repeatedLayoutModuleA = exportableCarouselPositions([
+  carouselEntry("lbtwo0lb00", 10, 0),
+  carouselEntry("lbtwo0lb01", 20, 1),
+  carouselEntry("twopop0pop0", 1, 2)
+]);
+const repeatedLayoutModuleB = exportableCarouselPositions([
+  { ...carouselEntry("lbtwo0lb00", 30, 0), id: "another_block_lbtwo0lb00", blockId: "another-block" },
+  { ...carouselEntry("lbtwo0lb01", 40, 1), id: "another_block_lbtwo0lb01", blockId: "another-block" },
+  { ...carouselEntry("twopop0pop0", 2, 2), id: "another_block_twopop0pop0", blockId: "another-block" }
+]);
+assert.equal(repeatedLayoutModuleA.length, 1, "第一个同版式大模块必须独立完成两遍解析");
+assert.equal(repeatedLayoutModuleB.length, 1, "第二个同版式大模块也必须独立完成两遍解析");
+assert.equal(repeatedLayoutModuleA[0].position.clickUv.value, 31);
+assert.equal(repeatedLayoutModuleB[0].position.clickUv.value, 72);
+assert.deepEqual(
+  Array.from(repeatedLayoutModuleB[0].combinedPositionIds),
+  ["another_block_lbtwo0lb00", "another_block_lbtwo0lb01", "another_block_twopop0pop0"],
+  "多个同版式大模块之间不得串用内容或触点数据"
+);
+
 const multipartNestedRows = exportableCarouselPositions([
   carouselEntry("lbtwo1lb0a", 2, 0),
   carouselEntry("lbtwo1lb0b", 3, 1),
@@ -189,6 +209,7 @@ assert.match(contentSource, /matchedBlocks/, "必须记录页面匹配的大模�
 assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子模块数量");
 assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
 assert.match(contentSource, /const children = exportableCarouselPositions\(blockEntry\.positions\);/, "页面子模块必须先合并对应触点并过滤非内容控件");
+assert.match(contentSource, /registry\.visibleBlocks\.flatMap\(\(entry\) => combineCarouselPositions\(entry\.positions\)\)/, "每个页面大模块都必须独立执行两遍轮播解析");
 assert.match(contentSource, /const sourcePositionIds = positionEntry\?\.combinedPositionIds\?\.length/, "模板稳定映射必须使用综合前的原始子模块和触点 ID");
 assert.match(contentSource, /normalizedRow\.legacyId = normalizedRow\.id/, "新版稳定ID必须保留旧模板ID兼容");
 assert.match(contentSource, /const stablePositionId = positionEntry\?\.hierarchy\?\.level1Group != null/, "轮播模板映射必须使用逻辑层级ID，不能受触点节点临时缺失影响");
