@@ -7,6 +7,7 @@
   let visualPreview = null;
   let sycmDiagnosticData = null;
   let refreshDiagnosticSnapshot = null;
+  let activeCarouselPolicy = SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT);
 
   const getText = (root, selectors) => {
     for (const selector of selectors) {
@@ -244,7 +245,8 @@
     "lePayAmt", "pageGuideCartByrCnt", "pageGuideCartCnt",
     "guideItemDetailPv", "guideItemDetailUv"
   ];
-  const combineCarouselPositions = (entries) => {
+  const combineCarouselPositions = (entries, requestedPolicy = SycmCarouselPolicy.DEFAULT) => {
+    const policy = SycmCarouselPolicy.effective(requestedPolicy);
     const groups = new Map();
     const standalone = [];
     const nestedTouchpointIndexes = new Map();
@@ -375,41 +377,91 @@
         [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner], innerOrder) => {
           const baseEntry = inner.contents[0] || inner.touchpoints[0];
           if (!baseEntry) return;
-          const sourceEntries = [...inner.contents, ...inner.touchpoints];
-          combined.push(mergeEntries(
-            sourceEntries,
-            baseEntry,
-            `二级轮播内容-${index + 1}.${innerIndex + 1}`,
-            {
-              level1Group: index,
-              level2Group: innerIndex,
-              sortIndex: nestedGroupStartIndex + (innerOrder + 1) / 1000,
-              contentParts: inner.contents.length,
-              level2Touchpoints: inner.touchpoints.length,
-              synthesizedFromTouchpoint: inner.contents.length === 0
-            }
-          ));
+          const contentSortIndex = nestedGroupStartIndex + (innerOrder + 1) / 1000;
+          if (!policy.mergeTouchpoints && policy.standaloneTouchpoints) {
+            inner.touchpoints.forEach((touchpoint, touchpointOrder) => {
+              const suffix = inner.touchpoints.length > 1 ? `-${touchpointOrder + 1}` : "";
+              combined.push(mergeEntries(
+                [touchpoint],
+                touchpoint,
+                `二级轮播触点-${index + 1}.${innerIndex + 1}${suffix}`,
+                {
+                  level1Group: index,
+                  level2Group: innerIndex,
+                  level2TouchpointOnly: true,
+                  sortIndex: contentSortIndex - ((inner.touchpoints.length - touchpointOrder) / 100000)
+                }
+              ));
+            });
+          }
+          const sourceEntries = policy.mergeTouchpoints
+            ? [...inner.contents, ...inner.touchpoints]
+            : [...inner.contents];
+          if (sourceEntries.length) {
+            combined.push(mergeEntries(
+              sourceEntries,
+              inner.contents[0] || baseEntry,
+              `二级轮播内容-${index + 1}.${innerIndex + 1}`,
+              {
+                level1Group: index,
+                level2Group: innerIndex,
+                sortIndex: contentSortIndex,
+                contentParts: inner.contents.length,
+                level2Touchpoints: policy.mergeTouchpoints ? inner.touchpoints.length : 0,
+                synthesizedFromTouchpoint: policy.mergeTouchpoints && inner.contents.length === 0
+              }
+            ));
+          }
         });
         group.descendants.filter((item) => !item.nested).forEach(({ entry }) => combined.push(entry));
         return;
       }
       if (group.topTouchpoint && !group.descendants.length) {
-        combined.push(mergeEntries([group.topTouchpoint], group.topTouchpoint, `轮播内容-${index + 1}`, {
-          level1Group: index,
-          level1Touchpoints: 1,
-          descendants: 0,
-          synthesizedFromTouchpoint: true
-        }));
+        if (policy.mergeTouchpoints) {
+          combined.push(mergeEntries([group.topTouchpoint], group.topTouchpoint, `轮播内容-${index + 1}`, {
+            level1Group: index,
+            level1Touchpoints: 1,
+            descendants: 0,
+            synthesizedFromTouchpoint: true
+          }));
+        } else if (policy.standaloneTouchpoints) {
+          combined.push(mergeEntries(
+            [group.topTouchpoint],
+            group.topTouchpoint,
+            `普通轮播触点-${index + 1}`,
+            {
+              level1Group: index,
+              ordinaryTouchpointOnly: true,
+              sortIndex: group.topTouchpoint.index
+            }
+          ));
+        }
         return;
       }
       if (!group.topTouchpoint) {
         group.descendants.forEach(({ entry }) => combined.push(entry));
         return;
       }
-      const sourceEntries = [group.topTouchpoint, ...group.descendants.map(({ entry }) => entry)];
-      combined.push(mergeEntries(sourceEntries, group.topTouchpoint, `轮播内容-${index + 1}`, {
+      if (!policy.mergeTouchpoints && policy.standaloneTouchpoints) {
+        combined.push(mergeEntries(
+          [group.topTouchpoint],
+          group.topTouchpoint,
+          `普通轮播触点-${index + 1}`,
+          {
+            level1Group: index,
+            ordinaryTouchpointOnly: true,
+            sortIndex: group.topTouchpoint.index
+          }
+        ));
+      }
+      const contentEntries = group.descendants.map(({ entry }) => entry);
+      const sourceEntries = policy.mergeTouchpoints
+        ? [group.topTouchpoint, ...contentEntries]
+        : contentEntries;
+      if (!sourceEntries.length) return;
+      combined.push(mergeEntries(sourceEntries, contentEntries[0] || group.topTouchpoint, `轮播内容-${index + 1}`, {
           level1Group: index,
-          level1Touchpoints: 1,
+          level1Touchpoints: policy.mergeTouchpoints ? 1 : 0,
           descendants: group.descendants.length,
           level2Touchpoints: group.descendants.filter((item) => item.role === "二级轮播触点").length,
           level2Contents: group.descendants.filter((item) => item.role !== "二级轮播触点").length
@@ -419,13 +471,14 @@
       (a.hierarchy?.sortIndex ?? a.index) - (b.hierarchy?.sortIndex ?? b.index)
     );
   };
-  const exportableCarouselPositions = (entries) => combineCarouselPositions(entries).filter((entry) => {
+  const exportableCarouselPositions = (entries, policy = SycmCarouselPolicy.DEFAULT) =>
+    combineCarouselPositions(entries, policy).filter((entry) => {
     if (entry.combinedPositionIds?.length) return true;
     const suffix = entry.id.split("_").pop() || "";
     if (/^(pop\d+|twopop\d+pop\d+)$/.test(suffix)) return false;
     if (/^close$/i.test(suffix)) return false;
     return true;
-  });
+    });
   if (globalThis.__SYCM_TEST_MODE__ && typeof chrome === "undefined") {
     globalThis.__SYCM_CAROUSEL_TEST__ = {
       combineCarouselPositions,
@@ -435,13 +488,18 @@
     };
     return;
   }
-  const diagnosticRows = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
+  const diagnosticRows = (
+    response,
+    registry = buildDiagnosticRegistry(response, domRegistryResolver),
+    requestedPolicy = activeCarouselPolicy
+  ) => {
+    const policy = SycmCarouselPolicy.normalize(requestedPolicy);
     const data = response?.data || {};
     const uv = deepMetric(data, ["uv", "UV", "pageUv", "pageUV", "visitorCount"]);
     const rows = [];
     registry.visibleBlocks.forEach((blockEntry) => {
       const { block, index: blockIndex, structureName } = blockEntry;
-      const children = exportableCarouselPositions(blockEntry.positions);
+      const children = exportableCarouselPositions(blockEntry.positions, policy);
       const sourceRows = children.length ? children : [null];
       sourceRows.forEach((positionEntry, positionIndex) => {
         const position = positionEntry?.position || null;
@@ -509,10 +567,16 @@
     });
     return rows;
   };
-  const saveDiagnosticSnapshot = (response, registry = buildDiagnosticRegistry(response, domRegistryResolver)) => {
-    const rows = diagnosticRows(response, registry);
+  const saveDiagnosticSnapshot = (
+    response,
+    registry = buildDiagnosticRegistry(response, domRegistryResolver),
+    requestedPolicy = activeCarouselPolicy
+  ) => {
+    const policy = SycmCarouselPolicy.normalize(requestedPolicy);
+    activeCarouselPolicy = policy;
+    const rows = diagnosticRows(response, registry, policy);
     const logicalCarouselRowsByBlock = registry.visibleBlocks.map((entry) => {
-      const exportRows = exportableCarouselPositions(entry.positions);
+      const exportRows = exportableCarouselPositions(entry.positions, policy);
       return {
         blockId: entry.id,
         widgetId: entry.wid,
@@ -535,7 +599,10 @@
       matchedPositions: registry.visiblePositions.length,
       domPositionCount: registry.domPositionCount,
       rawIncludedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + entry.positions.length, 0),
-      includedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + exportableCarouselPositions(entry.positions).length, 0),
+      includedPositions: registry.visibleBlocks.reduce(
+        (sum, entry) => sum + exportableCarouselPositions(entry.positions, policy).length,
+        0
+      ),
       synthesizedNestedCarouselRows: logicalCarouselRowsByBlock.reduce(
         (sum, entry) => sum + entry.synthesizedNestedRows,
         0
@@ -546,6 +613,7 @@
       domFloorCandidates: registry.domFloorCandidates,
       excludedDomFloors: registry.excludedDomFloors.length,
       excludedDomFloorIds: registry.excludedDomFloors.map((entry) => entry.id),
+      carouselPolicy: policy,
       excelRows: rows.length,
       duplicateStableRowIds: [...rowIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id)
     };
@@ -652,7 +720,9 @@
     });
     const data = response?.data || {};
     const registry = buildDiagnosticRegistry(response, domRegistryResolver);
-    registry.visibleBlocks.flatMap((entry) => combineCarouselPositions(entry.positions)).forEach((entry) => {
+    registry.visibleBlocks
+      .flatMap((entry) => combineCarouselPositions(entry.positions, activeCarouselPolicy))
+      .forEach((entry) => {
       const position = entry.position;
       const target = entry.target;
       if (!target) return;
@@ -732,12 +802,14 @@
       let snapshot = null;
       let lastSpmdCount = -1;
       let stableTicks = 0;
-      const refreshSnapshot = () => {
+      const refreshSnapshot = (requestedPolicy = activeCarouselPolicy) => {
+        activeCarouselPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
         const registry = buildDiagnosticRegistry(response, domRegistryResolver);
-        snapshot = saveDiagnosticSnapshot(response, registry);
+        snapshot = saveDiagnosticSnapshot(response, registry, activeCarouselPolicy);
         return snapshot;
       };
-      const refreshFromCurrentPage = async () => {
+      const refreshFromCurrentPage = async (requestedPolicy = activeCarouselPolicy) => {
+        activeCarouselPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
         const context = (await chrome.storage.local.get("sycmDiagnosticContext")).sycmDiagnosticContext;
         if (context?.pageId === queryValue(location.href, "pageId") && context?.requestUrl) {
           const currentRequestUrl = new URL(context.requestUrl);
@@ -755,7 +827,7 @@
             });
           }
         }
-        return refreshSnapshot();
+        return refreshSnapshot(activeCarouselPolicy);
       };
       refreshDiagnosticSnapshot = refreshFromCurrentPage;
       const bar = document.createElement("div");
@@ -855,7 +927,7 @@
               widgetId: entry.wid,
               matchedOnPage: entry.matched,
               structureName: entry.structureName,
-              positions: exportableCarouselPositions(entry.positions).map((position) => ({
+              positions: exportableCarouselPositions(entry.positions, activeCarouselPolicy).map((position) => ({
                 positionId: position.id,
                 combinedPositionIds: position.combinedPositionIds || [],
                 matchedOnPage: position.matched,
@@ -1020,8 +1092,13 @@
         sendResponse({ ok: false, error: "当前店铺预览尚未完成初始化" });
         return;
       }
-      refreshDiagnosticSnapshot()
-        .then((snapshot) => sendResponse({ ok: true, rowCount: snapshot?.rows?.length || 0 }))
+      const policy = SycmCarouselPolicy.normalize(message.carouselPolicy || activeCarouselPolicy);
+      refreshDiagnosticSnapshot(policy)
+        .then((snapshot) => sendResponse({
+          ok: true,
+          rowCount: snapshot?.rows?.length || 0,
+          carouselPolicy: snapshot?.audit?.carouselPolicy || policy
+        }))
         .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
       return true;
     }

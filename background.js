@@ -28,7 +28,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "没有找到已打开的店铺预览窗口" });
         return;
       }
-      chrome.tabs.sendMessage(tab.id, { type: "REFRESH_DIAGNOSTIC_SNAPSHOT" }, (result) => {
+      chrome.tabs.sendMessage(tab.id, {
+        type: "REFRESH_DIAGNOSTIC_SNAPSHOT",
+        carouselPolicy: message.carouselPolicy
+      }, (result) => {
         const error = chrome.runtime.lastError?.message;
         sendResponse(error ? { ok: false, error } : (result || { ok: false, error: "页面未返回数据" }));
       });

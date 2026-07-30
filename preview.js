@@ -1,7 +1,11 @@
 const state = {
   snapshot: null, rows: [], query: "", templateTextById: new Map(), templateOrder: [],
   templateFileName: "", authorizationMode: "", templateDifferences: [],
-  confirmedDifferenceGroups: new Set(), templateMatchedCount: 0, authorizedCapture: null
+  confirmedDifferenceGroups: new Set(), templateMatchedCount: 0, authorizedCapture: null,
+  draftPolicy: SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT),
+  confirmedPolicy: SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT),
+  policyPending: false,
+  policyRefreshToken: 0
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -523,7 +527,10 @@ els.exportFinal.addEventListener("click", async () => {
     els.exportFinal.disabled = true;
     els.validation.textContent = "正在从当前店铺预览重新抓取 D～L 数据…";
     els.validation.className = "";
-    const refreshResult = await chrome.runtime.sendMessage({ type: "REFRESH_CURRENT_DIAGNOSTIC" });
+    const refreshResult = await chrome.runtime.sendMessage({
+      type: "REFRESH_CURRENT_DIAGNOSTIC",
+      carouselPolicy: state.confirmedPolicy
+    });
     if (!refreshResult?.ok) throw new Error(refreshResult?.error || "未知错误");
     await load();
     const comparison = SycmPreviewState.compareCapture(capture, state.rows);

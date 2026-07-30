@@ -9,11 +9,32 @@ const context = { console, globalThis: null, JSZip, Blob, setTimeout, clearTimeo
 context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/data-model.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/carousel-policy.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), context);
 
 const model = context.SycmDataModel;
+const carouselPolicy = context.SycmCarouselPolicy;
+assert.deepEqual(
+  Array.from(Object.entries(carouselPolicy.normalize({}))),
+  [["mergeTouchpoints", true], ["standaloneTouchpoints", true]]
+);
+assert.deepEqual(
+  Array.from(Object.entries(carouselPolicy.normalize({
+    mergeTouchpoints: false,
+    standaloneTouchpoints: false
+  }))),
+  [["mergeTouchpoints", false], ["standaloneTouchpoints", false]]
+);
+assert.equal(carouselPolicy.isDefault({
+  mergeTouchpoints: true,
+  standaloneTouchpoints: false
+}), true, "合并开启时第二个选项不参与有效口径比较");
+assert.equal(carouselPolicy.equals(
+  { mergeTouchpoints: true, standaloneTouchpoints: true },
+  { mergeTouchpoints: true, standaloneTouchpoints: false }
+), true);
 const previewState = context.SycmPreviewState;
 const sameMetricModules = previewState.groupRows([
   { id: "a-1", stableBlockId: "block-a", structureName: "同名", moduleClickUsers: 0 },
@@ -43,7 +64,8 @@ const carouselContext = {
   console,
   globalThis: null,
   __SYCM_TEST_MODE__: true,
-  SycmDataModel: model
+  SycmDataModel: model,
+  SycmCarouselPolicy: carouselPolicy
 };
 carouselContext.globalThis = carouselContext;
 vm.createContext(carouselContext);
@@ -245,6 +267,46 @@ const ordinaryCarouselRows = exportableCarouselPositions([
 assert.equal(ordinaryCarouselRows.length, 1, "普通轮播不得额外生成一级触点行");
 assert.equal(ordinaryCarouselRows[0].itemName, "轮播内容-1");
 assert.equal(ordinaryCarouselRows[0].position.clickUv.value, 12);
+const ordinarySeparateRows = exportableCarouselPositions([
+  carouselEntry("pop0", 5, 0),
+  carouselEntry("lhzlb0", 7, 1)
+], { mergeTouchpoints: false, standaloneTouchpoints: true });
+assert.deepEqual(
+  Array.from(ordinarySeparateRows, (entry) => entry.itemName),
+  ["普通轮播触点-1", "轮播内容-1"]
+);
+assert.equal(ordinarySeparateRows[0].position.clickUv.value, 5);
+assert.equal(ordinarySeparateRows[1].position.clickUv.value, 7);
+const ordinaryContentOnlyRows = exportableCarouselPositions([
+  carouselEntry("pop0", 5, 0),
+  carouselEntry("lhzlb0", 7, 1)
+], { mergeTouchpoints: false, standaloneTouchpoints: false });
+assert.equal(ordinaryContentOnlyRows.length, 1);
+assert.equal(ordinaryContentOnlyRows[0].position.clickUv.value, 7);
+
+const nestedPolicyEntries = [
+  carouselEntry("pop0", 100, 0),
+  carouselEntry("lbtwo0lb0", 10, 1),
+  carouselEntry("twopop0pop0", 1, 2)
+];
+const nestedSeparateRows = exportableCarouselPositions(
+  nestedPolicyEntries,
+  { mergeTouchpoints: false, standaloneTouchpoints: true }
+);
+assert.deepEqual(
+  Array.from(nestedSeparateRows, (entry) => entry.itemName),
+  ["一级轮播触点-1", "二级轮播触点-1.1", "二级轮播内容-1.1"]
+);
+assert.deepEqual(Array.from(nestedSeparateRows, (entry) => entry.position.clickUv.value), [100, 1, 10]);
+const nestedContentOnlyRows = exportableCarouselPositions(
+  nestedPolicyEntries,
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+);
+assert.deepEqual(
+  Array.from(nestedContentOnlyRows, (entry) => entry.itemName),
+  ["一级轮播触点-1", "二级轮播内容-1.1"]
+);
+assert.deepEqual(Array.from(nestedContentOnlyRows, (entry) => entry.position.clickUv.value), [100, 10]);
 
 const orderedNestedRows = exportableCarouselPositions([
   carouselEntry("twopop2pop3", 1, 4),
@@ -342,8 +404,8 @@ assert.match(contentSource, /buildDiagnosticRegistry/, "页面预览与 Excel �
 assert.match(contentSource, /matchedBlocks/, "必须记录页面匹配的大模块数量");
 assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子模块数量");
 assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
-assert.match(contentSource, /const children = exportableCarouselPositions\(blockEntry\.positions\);/, "页面子模块必须先合并对应触点并过滤非内容控件");
-assert.match(contentSource, /registry\.visibleBlocks\.flatMap\(\(entry\) => combineCarouselPositions\(entry\.positions\)\)/, "每个页面大模块都必须独立执行两遍轮播解析");
+assert.match(contentSource, /const children = exportableCarouselPositions\(blockEntry\.positions, policy\);/, "页面子模块必须按当前口径合并对应触点并过滤非内容控件");
+assert.match(contentSource, /combineCarouselPositions\(entry\.positions, activeCarouselPolicy\)/, "每个页面大模块都必须按当前口径独立执行两遍轮播解析");
 assert.match(contentSource, /const sourcePositionIds = positionEntry\?\.combinedPositionIds\?\.length/, "模板稳定映射必须使用综合前的原始子模块和触点 ID");
 assert.match(contentSource, /normalizedRow\.legacyId = normalizedRow\.id/, "新版稳定ID必须保留旧模板ID兼容");
 assert.match(contentSource, /const stablePositionId = positionEntry\?\.hierarchy\?\.level1Group != null/, "轮播模板映射必须使用逻辑层级ID，不能受触点节点临时缺失影响");
@@ -372,8 +434,8 @@ assert.match(contentSource, /level1TouchpointOnly: true/, "二级轮播的一级
 assert.match(contentSource, /level1-touchpoint-\$\{positionEntry\.hierarchy\.level1Group\}/, "一级触点行必须使用独立稳定位置ID");
 assert.match(contentSource, /\^twopop\(\\d\+\)pop\(\\d\+\)\$/, "必须识别二级轮播触点");
 assert.doesNotMatch(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有twopop触点时不得丢弃对应内容行");
-assert.match(contentSource, /synthesizedFromTouchpoint: inner\.contents\.length === 0/, "缺少lbtwo内容节点时必须由同编号twopop触点补出二级轮播内容行");
-assert.match(contentSource, /const sourceEntries = \[\.\.\.inner\.contents, \.\.\.inner\.touchpoints\];/, "每个二级轮播内容必须与对应二级触点综合");
+assert.match(contentSource, /synthesizedFromTouchpoint: policy\.mergeTouchpoints && inner\.contents\.length === 0/, "合并口径下缺少lbtwo内容节点时必须由同编号twopop触点补出二级轮播内容行");
+assert.match(contentSource, /policy\.mergeTouchpoints\s*\?\s*\[\.\.\.inner\.contents, \.\.\.inner\.touchpoints\]/, "合并口径下每个二级轮播内容必须与对应二级触点综合");
 assert.doesNotMatch(contentSource, /const sourceEntries = \[group\.topTouchpoint, \.\.\.inner\.contents/, "二级轮播行不得重复计入一级轮播触点");
 assert.match(contentSource, /`二级轮播内容-\$\{index \+ 1\}\.\$\{innerIndex \+ 1\}`/, "二级轮播 Excel 行必须保留两级序号");
 assert.match(contentSource, /if \(group\.topTouchpoint && !group\.descendants\.length\)/, "普通轮播只有触点数据时仍必须生成对应轮播内容行");
@@ -385,7 +447,7 @@ assert.match(contentSource, /querySelectorAll\(`\[data-spmd=/, "必须更新同�
 assert.match(contentSource, /\.sycmDecorateDOMPoint/, "切换指标时必须隐藏原工具遗留的子模块指标");
 assert.match(contentSource, /\.sycmBlockPoint,.sycmDecorateSPMC/, "切换指标时必须隐藏原工具遗留的大模块指标");
 assert.match(contentSource, /relativePlacement/, "必须动态识别触点位于顶部、底部、左侧或右侧");
-assert.match(contentSource, /mergeEntries\(sourceEntries, group\.topTouchpoint, `轮播内容-\$\{index \+ 1\}`/, "Excel B 列只保留页面轮播内容序号，不写辅助层级说明");
+assert.match(contentSource, /mergeEntries\(sourceEntries, contentEntries\[0\] \|\| group\.topTouchpoint, `轮播内容-\$\{index \+ 1\}`/, "Excel B 列只保留页面轮播内容序号，不写辅助层级说明");
 assert.match(contentSource, /description: "",\s*itemClickUsers:/, "装修诊断 Excel 的 C 列必须默认留空");
 assert.match(contentSource, /if \(\/\^close\$\/i\.test\(suffix\)\) return false;/, "关闭按钮不能占用 Excel 子模块行");
 assert.doesNotMatch(contentSource, /\^\(close\|tcurl/, "页面主内容 tcurl 必须保留，不能与关闭按钮一起过滤");
@@ -393,11 +455,14 @@ assert.match(contentSource, /refreshFromCurrentPage/, "每次预览或导出前�
 assert.match(contentSource, /context\?\.pageId === queryValue\(location\.href, "pageId"\)/, "不得把其他页面的缓存数据用于当前页面");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_DATA/, "后台必须支持按当前页面请求地址重新获取诊断数据");
 assert.match(backgroundSource, /cache: "no-store"/, "动态获取不得复用浏览器缓存响应");
+assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT[\s\S]*carouselPolicy/, "后台必须把轮播口径转发给店铺预览页");
+assert.match(contentSource, /audit[\s\S]*carouselPolicy: policy/, "页面快照审计必须记录实际使用的轮播口径");
 assert.match(contentSource, /装修诊断模块匹配清单\.json/, "必须支持导出逐项诊断清单");
 assert.match(contentSource, /querySelectorAll\\?\("\[data-spmd\]"\)|querySelectorAll\("\[data-spmd\]"\)/, "必须等待子模块 DOM 渲染");
 assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\);\s*chrome\.storage\.local\.set/, "进入表格预览前必须动态刷新当前页面数据和快照");
 assert.match(contentSource, /sycm-export-toolbar-spacer/, "顶部工具栏必须预留布局空间");
 const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
+assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC[\s\S]*carouselPolicy/, "Excel预览刷新必须携带当前轮播口径");
 const previewStateSource = fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8");
 const previewCss = fs.readFileSync(path.join(root, "preview.css"), "utf8");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const rowHeight = Math\.min\(120/, "多级轮播描述必须动态增加 Excel 行高");

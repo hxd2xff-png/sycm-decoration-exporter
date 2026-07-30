@@ -42,7 +42,7 @@
         "https://siteadmin.tmall.com/*",
         "https://isv-siteadmin.taobao.com/*"
       ],
-      "js": ["vendor/jszip.min.js", "shared/data-model.js", "xlsx-export.js", "content.js"],
+      "js": ["vendor/jszip.min.js", "shared/data-model.js", "shared/carousel-policy.js", "xlsx-export.js", "content.js"],
       "run_at": "document_start"
     }
   ],
