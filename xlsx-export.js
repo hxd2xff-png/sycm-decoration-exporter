@@ -63,15 +63,25 @@
   };
   const buildMappingSheet = (mapping) => {
     const rows = [
-      `<row r="1">${cell(1, 0, "模板行", 1)}${cell(1, 1, "数据ID", 1)}</row>`,
+      `<row r="1">${[
+        "模板行", "数据ID", "稳定大模块ID", "稳定位置ID", "大模块序号", "模块内序号", "模块行数"
+      ].map((value, index) => cell(1, index, value, 1)).join("")}</row>`,
       ...mapping.map((entry, index) => {
         const r = index + 2;
-        return `<row r="${r}">${cell(r, 0, entry.templateRow, 6)}${cell(r, 1, entry.rowId, 5)}</row>`;
+        return `<row r="${r}">${[
+          entry.templateRow,
+          entry.rowId,
+          entry.stableBlockId,
+          entry.stablePositionId,
+          entry.groupIndex,
+          entry.itemIndex,
+          entry.groupSize
+        ].map((value, column) => cell(r, column, value, column === 1 ? 5 : 6)).join("")}</row>`;
       })
     ];
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:B${mapping.length + 1}"/>
+  <dimension ref="A1:G${mapping.length + 1}"/>
   <sheetData>${rows.join("")}</sheetData>
 </worksheet>`;
   };
@@ -162,6 +172,32 @@
       }
     });
   };
+  const templateGroupMetadata = (xml, templateRows) => {
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const mergedGroups = [...doc.querySelectorAll("mergeCells > mergeCell")]
+      .map((merge) => (merge.getAttribute("ref") || "").match(/^A(\d+):A(\d+)$/))
+      .filter(Boolean)
+      .map((match) => ({ start: Number(match[1]), end: Number(match[2]) }));
+    const groupToken = (rowNumber) => {
+      const merged = mergedGroups.find((range) => rowNumber >= range.start && rowNumber <= range.end);
+      return merged ? `merged-${merged.start}` : `single-${rowNumber}`;
+    };
+    const groups = new Map();
+    [...templateRows].sort((a, b) => a - b).forEach((rowNumber) => {
+      const token = groupToken(rowNumber);
+      if (!groups.has(token)) groups.set(token, []);
+      groups.get(token).push(rowNumber);
+    });
+    const metadata = new Map();
+    [...groups.values()].forEach((rowNumbers, groupIndex) => {
+      rowNumbers.forEach((rowNumber, itemIndex) => metadata.set(rowNumber, {
+        groupIndex,
+        itemIndex,
+        groupSize: rowNumbers.length
+      }));
+    });
+    return metadata;
+  };
   const importTemplate = async (file, expectedHeaders) => {
     const zip = await JSZip.loadAsync(await file.arrayBuffer());
     const mainFile = zip.file("xl/worksheets/sheet1.xml");
@@ -185,13 +221,30 @@
       if (header[col] !== expectedHeaders[index]) throw new Error(`模板 ${col}1 标题不正确，请使用插件下载的原始模板`);
     });
     const mainByNumber = new Map(mainRows.map((row) => [row.number, row.values]));
-    const rows = mappingRows.filter((row) => row.number > 1).map((mappingRow) => {
+    const dataMappingRows = mappingRows.filter((row) => row.number > 1);
+    const derivedGroups = templateGroupMetadata(
+      mainXml,
+      dataMappingRows.map((row) => Number(row.values.A)).filter(Boolean)
+    );
+    const rows = dataMappingRows.map((mappingRow) => {
       const templateRow = Number(mappingRow.values.A);
       const rowId = String(mappingRow.values.B || "");
       const values = mainByNumber.get(templateRow);
       if (!templateRow || !rowId || !values) throw new Error("模板行与隐藏映射不一致，请重新下载模板");
+      const derived = derivedGroups.get(templateRow) || {};
       return {
         rowId,
+        stableBlockId: String(mappingRow.values.C || ""),
+        stablePositionId: String(mappingRow.values.D || ""),
+        groupIndex: Number.isFinite(Number(mappingRow.values.E))
+          ? Number(mappingRow.values.E)
+          : derived.groupIndex,
+        itemIndex: Number.isFinite(Number(mappingRow.values.F))
+          ? Number(mappingRow.values.F)
+          : derived.itemIndex,
+        groupSize: Number.isFinite(Number(mappingRow.values.G)) && Number(mappingRow.values.G) > 0
+          ? Number(mappingRow.values.G)
+          : derived.groupSize,
         structureName: String(values.A || "").trim(),
         itemName: String(values.B || "").trim(),
         description: String(values.C || "").trim()

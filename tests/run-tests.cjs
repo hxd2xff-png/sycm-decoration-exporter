@@ -9,6 +9,7 @@ const context = { console, globalThis: null, JSZip, Blob, setTimeout, clearTimeo
 context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/data-model.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), context);
 
 const model = context.SycmDataModel;
@@ -78,6 +79,12 @@ assert.ok(model.validateRows(invalid).some((message) => message.includes("点击
 const popupSource = fs.readFileSync(path.join(root, "popup.js"), "utf8");
 const contentSource = fs.readFileSync(path.join(root, "content.js"), "utf8");
 const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8");
+const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
+assert.equal(manifest.version, "2.6.4", "发布版本必须为2.6.4");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.4"/, "内容脚本重注入守卫必须同步到2.6.4");
+assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
 assert.match(contentSource, /gm-sycm-btn-more-export/, "必须在生意参谋页面注入左侧入口按钮");
@@ -136,7 +143,6 @@ assert.match(contentSource, /querySelectorAll\\?\("\[data-spmd\]"\)|querySelecto
 assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\);\s*chrome\.storage\.local\.set/, "进入表格预览前必须动态刷新当前页面数据和快照");
 assert.match(contentSource, /sycm-export-toolbar-spacer/, "顶部工具栏必须预留布局空间");
 const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
-const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
 const previewCss = fs.readFileSync(path.join(root, "preview.css"), "utf8");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const rowHeight = Math\.min\(120/, "多级轮播描述必须动态增加 Excel 行高");
 assert.match(previewSource, /\["structureName", "itemName", "description"\]\.includes\(key\)/, "A、B、C 三列必须允许用户编辑");
@@ -152,8 +158,12 @@ assert.match(previewSource, /_装修诊断_最终数据表_/, "成品文件名�
 assert.match(previewSource, /state\.templateTextById/, "用户修改后的 A、B、C 必须通过稳定 ID 回填");
 assert.match(previewSource, /const templateTextForRow = \(row\) =>/, "上传模板必须通过统一函数匹配所有版本的稳定ID");
 assert.match(previewSource, /const mappingIdsForRow = \(row\) => \[row\.id, \.\.\.\(row\.mappingAliases \|\| \[\]\), row\.legacyId\]/, "所有模块和小模块必须统一通过主ID及兼容别名匹配模板文案");
-assert.match(previewSource, /const allowOrdinalFallback = imported\.length === state\.rows\.length/, "旧模板只允许在总行数一致时按行序补配");
-assert.match(previewSource, /directMatched >= Math\.ceil\(imported\.length \/ 2\)/, "按行序兼容必须以大部分稳定ID已匹配为前提，避免结构变化后错配");
+assert.match(matcherSource, /const allowGroupOrdinalFallback = anchorsAreConsistent &&[\s\S]*templateGroups\.size === currentGroups\.length/, "旧模板按顺序兼容前必须确认模块锚点和模块总数一致");
+assert.match(matcherSource, /const canUseItemOrdinal = templateEntries\.length === currentGroup\.rows\.length/, "模块内按行序补配前必须确认该模块行数一致");
+assert.match(matcherSource, /group\.stableBlockId === stableBlockIds\[0\]/, "新模板必须优先用稳定大模块ID恢复模块");
+assert.match(matcherSource, /String\(row\.stablePositionId \|\| ""\) === stablePositionId/, "新模板必须在对应大模块内用稳定位置ID恢复行");
+assert.match(matcherSource, /usedCurrentRows\.has\(ordinalCandidate\)/, "模块内补配不得重复占用当前页面行");
+assert.match(previewSource, /已阻止跨模块错配/, "模板结构变化时必须明确提示已阻止跨模块错配");
 assert.match(previewSource, /groupCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 A 列必须按相同大模块纵向合并");
 assert.match(previewSource, /moduleMetricCell\.rowSpan = filtered\.length/, "Excel 预览窗口的 H～K 必须与导出文件按同一大模块纵向合并");
 assert.match(previewSource, /groupKeys: selected\.map\(\(row\) => row\.groupKey\)/, "模板合并范围必须使用稳定大模块分组键，不能依赖用户修改后的 A 列名称");
@@ -170,6 +180,63 @@ assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT/, "后台必须把�
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /state="veryHidden"/, "文案模板必须包含不可见的稳定 ID 映射工作表");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /propagateMergedColumn\(mainXml, mainRows, "A"\)/, "上传合并过 A 列的模板时必须把大模块名称还原到组内每一行");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const group = groupKeys\[start\] \?\? fixedRows\[start\]\[0\]/, "Excel 合并范围必须优先使用稳定分组键");
+assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /"稳定大模块ID", "稳定位置ID", "大模块序号", "模块内序号", "模块行数"/, "新版模板隐藏表必须保存长期匹配元数据");
+assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const templateGroupMetadata = \(xml, templateRows\) =>/, "旧模板必须能从A列合并区域恢复模块分组");
+
+const resolveTemplateRows = context.SycmTemplateMatcher.resolveTemplateRows;
+const idsForTestRow = (row) => [row.id, ...(row.mappingAliases || [])].filter(Boolean);
+const currentTemplateRows = [
+  { id: "today-a-1", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-1" },
+  { id: "today-a-2", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-2" },
+  { id: "today-b-1", groupKey: "group-b", stableBlockId: "block-b", stablePositionId: "position-1" }
+];
+const oldTemplateRows = [
+  { rowId: "yesterday-a-1", groupIndex: 0, itemIndex: 0, groupSize: 2, structureName: "模块A" },
+  { rowId: "yesterday-a-2", groupIndex: 0, itemIndex: 1, groupSize: 2, structureName: "模块A" },
+  { rowId: "yesterday-b-1", groupIndex: 1, itemIndex: 0, groupSize: 1, structureName: "模块B" }
+];
+const oldTemplateResolved = resolveTemplateRows({
+  imported: oldTemplateRows,
+  currentRows: currentTemplateRows,
+  mappingIdsForRow: idsForTestRow
+});
+assert.deepEqual(
+  Array.from(oldTemplateResolved.resolved, (entry) => entry.currentRow?.id),
+  ["today-a-1", "today-a-2", "today-b-1"],
+  "隔天动态ID全部变化时，旧模板必须按A列模块边界在模块内恢复"
+);
+
+const changedModuleRows = [
+  ...currentTemplateRows.slice(0, 2),
+  { id: "today-a-3", groupKey: "group-a", stableBlockId: "block-a", stablePositionId: "position-3" },
+  currentTemplateRows[2]
+];
+const changedModuleResolved = resolveTemplateRows({
+  imported: oldTemplateRows,
+  currentRows: changedModuleRows,
+  mappingIdsForRow: idsForTestRow
+});
+assert.deepEqual(
+  Array.from(changedModuleResolved.resolved, (entry) => entry.currentRow?.id || null),
+  [null, null, "today-b-1"],
+  "一个模块轮播数量变化时不得补配该模块，但后续模块必须保持正确边界"
+);
+
+const stableMetadataTemplateRows = oldTemplateRows.map((row, index) => ({
+  ...row,
+  stableBlockId: index < 2 ? "block-a" : "block-b",
+  stablePositionId: index === 1 ? "position-2" : "position-1"
+}));
+const stableMetadataResolved = resolveTemplateRows({
+  imported: stableMetadataTemplateRows,
+  currentRows: changedModuleRows,
+  mappingIdsForRow: idsForTestRow
+});
+assert.deepEqual(
+  Array.from(stableMetadataResolved.resolved, (entry) => entry.currentRow?.id),
+  ["today-a-1", "today-a-2", "today-b-1"],
+  "新版模板必须使用稳定模块和位置ID跨日期匹配，且不受模块新增行影响"
+);
 
 (async () => {
   const blob = await context.SycmXlsxExporter.createXlsxBlob({ headers: model.HEADERS, rows: fixed });
@@ -187,7 +254,16 @@ assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const 
   const templateBlob = await context.SycmXlsxExporter.createXlsxBlob({
     headers: model.HEADERS,
     rows: templateRowsForTest,
-    mapping: [{ templateRow: 2, rowId: "row-1" }, { templateRow: 3, rowId: "row-2" }]
+    mapping: [
+      {
+        templateRow: 2, rowId: "row-1", stableBlockId: "block-1",
+        stablePositionId: "position-1", groupIndex: 0, itemIndex: 0, groupSize: 2
+      },
+      {
+        templateRow: 3, rowId: "row-2", stableBlockId: "block-1",
+        stablePositionId: "position-2", groupIndex: 0, itemIndex: 1, groupSize: 2
+      }
+    ]
   });
   const templateBuffer = Buffer.from(await templateBlob.arrayBuffer());
   fs.writeFileSync(path.join(__dirname, "generated-template-test.xlsx"), templateBuffer);
@@ -210,6 +286,11 @@ assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const 
   assert.equal((multiSheet.match(/<f>\$L\$2<\/f>/g) || []).length, 4, "L3至最后一行必须全部引用L2");
   assert.match(mappingSheet, /<t xml:space="preserve">row-1<\/t>/);
   assert.match(mappingSheet, /<t xml:space="preserve">row-2<\/t>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">稳定大模块ID<\/t>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">稳定位置ID<\/t>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">block-1<\/t>/);
+  assert.match(mappingSheet, /<t xml:space="preserve">position-2<\/t>/);
+  assert.match(mappingSheet, /<dimension ref="A1:G3"\/>/);
   console.log("All data model, A-L mapping, and XLSX package tests passed.");
 })().catch((error) => {
   console.error(error);

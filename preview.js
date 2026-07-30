@@ -254,7 +254,26 @@ els.downloadTemplate.addEventListener("click", async () => {
     values[11] = index === 0 ? (row.uv ?? null) : { formula: "=$L$2" };
     return values;
   });
-  const mapping = selected.map((row, index) => ({ templateRow: index + 2, rowId: row.id }));
+  const selectedGroups = new Map();
+  selected.forEach((row) => {
+    if (!selectedGroups.has(row.groupKey)) selectedGroups.set(row.groupKey, []);
+    selectedGroups.get(row.groupKey).push(row);
+  });
+  const groupIndexes = new Map([...selectedGroups.keys()].map((key, index) => [key, index]));
+  const itemIndexes = new Map();
+  const mapping = selected.map((row, index) => {
+    const itemIndex = itemIndexes.get(row.groupKey) || 0;
+    itemIndexes.set(row.groupKey, itemIndex + 1);
+    return {
+      templateRow: index + 2,
+      rowId: row.id,
+      stableBlockId: row.stableBlockId || "",
+      stablePositionId: row.stablePositionId || "",
+      groupIndex: groupIndexes.get(row.groupKey),
+      itemIndex,
+      groupSize: selectedGroups.get(row.groupKey).length
+    };
+  });
   const shopName = safeFileName(state.snapshot?.shopName || "店铺");
   await SycmXlsxExporter.exportXlsx({
     headers: SycmDataModel.HEADERS,
@@ -272,26 +291,14 @@ const acceptTemplate = async (file) => {
   els.validation.className = "";
   try {
     const imported = await SycmXlsxExporter.importTemplate(file, SycmDataModel.HEADERS);
-    const currentByAnyId = new Map(state.rows.flatMap((row) =>
-      mappingIdsForRow(row).map((id) => [id, row])
-    ));
-    const directMatched = imported.filter((row) => currentByAnyId.has(row.rowId)).length;
-    const allowOrdinalFallback = imported.length === state.rows.length &&
-      directMatched >= Math.ceil(imported.length / 2);
-    const directRows = imported.map((row) => currentByAnyId.get(row.rowId) || null);
-    const usedCurrentRows = new Set(directRows.filter(Boolean));
-    let ordinalFallbackCount = 0;
-    const resolved = imported.map((templateRow, index) => {
-      let currentRow = currentByAnyId.get(templateRow.rowId) || null;
-      if (!currentRow && allowOrdinalFallback) {
-        const candidate = state.rows[index] || null;
-        if (candidate && !usedCurrentRows.has(candidate)) {
-          currentRow = candidate;
-          usedCurrentRows.add(candidate);
-          ordinalFallbackCount++;
-        }
-      }
-      return { templateRow, currentRow };
+    const {
+      resolved,
+      compatibilityCount: ordinalFallbackCount,
+      missingGroups
+    } = SycmTemplateMatcher.resolveTemplateRows({
+      imported,
+      currentRows: state.rows,
+      mappingIdsForRow
     });
     state.templateTextById = new Map();
     resolved.forEach(({ templateRow, currentRow }) => {
@@ -302,6 +309,9 @@ const acceptTemplate = async (file) => {
     state.templateFileName = file.name;
     const matched = resolved.filter(({ currentRow }) => currentRow).length;
     const missing = imported.length - matched;
+    const missingGroupText = missingGroups.length
+      ? `；涉及：${missingGroups.slice(0, 4).join("、")}${missingGroups.length > 4 ? "等" : ""}`
+      : "";
     state.rows.forEach((row) => {
       const text = templateTextForRow(row);
       if (!text) return;
@@ -319,7 +329,7 @@ const acceptTemplate = async (file) => {
       ? "已上传修改模板，可以下载最终数据表"
       : "");
     els.validation.textContent = missing
-      ? `模板上传成功，但当前页面缺少 ${missing} 行；成品只导出成功匹配的行`
+      ? `模板上传成功，但有 ${missing} 行未匹配${missingGroupText}；已阻止跨模块错配`
       : `模板上传并匹配成功，共 ${matched} 行`;
     els.validation.className = missing ? "error" : "";
     render();
