@@ -75,22 +75,56 @@ assert.deepEqual(
   "第二组最后一个二级轮播也必须保持内容与触点对应"
 );
 
+const nestedWithLevelOneTouchpoints = [
+  carouselEntry("pop0", 101, 99),
+  carouselEntry("pop1", 202, 98),
+  ...nestedFourPlusThreeEntries
+];
+const nestedWithLevelOneRows = exportableCarouselPositions(nestedWithLevelOneTouchpoints);
+assert.deepEqual(
+  Array.from(nestedWithLevelOneRows, (entry) => entry.itemName),
+  [
+    "一级轮播触点-1",
+    "二级轮播内容-1.1",
+    "二级轮播内容-1.2",
+    "二级轮播内容-1.3",
+    "二级轮播内容-1.4",
+    "一级轮播触点-2",
+    "二级轮播内容-2.1",
+    "二级轮播内容-2.2",
+    "二级轮播内容-2.3"
+  ],
+  "二级轮播必须按一级触点后紧跟所属二级内容的顺序导出"
+);
+assert.equal(nestedWithLevelOneRows[0].position.clickUv.value, 101, "一级触点行只能使用自身指标");
+assert.equal(nestedWithLevelOneRows[1].position.clickUv.value, 31, "二级内容不得重复累计一级触点指标");
+assert.deepEqual(
+  Array.from(nestedWithLevelOneRows[0].combinedPositionIds),
+  ["block_pop0"],
+  "一级触点行只能包含自身 positionId"
+);
+assert.equal(nestedWithLevelOneRows[0].hierarchy.level1TouchpointOnly, true);
+
 const repeatedLayoutModuleA = exportableCarouselPositions([
+  carouselEntry("pop0", 100, 3),
   carouselEntry("lbtwo0lb00", 10, 0),
   carouselEntry("lbtwo0lb01", 20, 1),
   carouselEntry("twopop0pop0", 1, 2)
 ]);
 const repeatedLayoutModuleB = exportableCarouselPositions([
+  { ...carouselEntry("pop0", 200, 3), id: "another_block_pop0", blockId: "another-block" },
   { ...carouselEntry("lbtwo0lb00", 30, 0), id: "another_block_lbtwo0lb00", blockId: "another-block" },
   { ...carouselEntry("lbtwo0lb01", 40, 1), id: "another_block_lbtwo0lb01", blockId: "another-block" },
   { ...carouselEntry("twopop0pop0", 2, 2), id: "another_block_twopop0pop0", blockId: "another-block" }
 ]);
-assert.equal(repeatedLayoutModuleA.length, 1, "第一个同版式大模块必须独立完成两遍解析");
-assert.equal(repeatedLayoutModuleB.length, 1, "第二个同版式大模块也必须独立完成两遍解析");
-assert.equal(repeatedLayoutModuleA[0].position.clickUv.value, 31);
-assert.equal(repeatedLayoutModuleB[0].position.clickUv.value, 72);
+assert.equal(repeatedLayoutModuleA.length, 2, "第一个同版式大模块必须独立生成一级触点和二级内容");
+assert.equal(repeatedLayoutModuleB.length, 2, "第二个同版式大模块也必须独立生成一级触点和二级内容");
+assert.equal(repeatedLayoutModuleA[0].position.clickUv.value, 100);
+assert.equal(repeatedLayoutModuleA[1].position.clickUv.value, 31);
+assert.equal(repeatedLayoutModuleB[0].position.clickUv.value, 200);
+assert.equal(repeatedLayoutModuleB[1].position.clickUv.value, 72);
 assert.deepEqual(
-  Array.from(repeatedLayoutModuleB[0].combinedPositionIds),
+  Array.from(repeatedLayoutModuleB[1].combinedPositionIds),
   ["another_block_lbtwo0lb00", "another_block_lbtwo0lb01", "another_block_twopop0pop0"],
   "多个同版式大模块之间不得串用内容或触点数据"
 );
@@ -111,6 +145,14 @@ const controlFilteringRows = exportableCarouselPositions([
 assert.equal(controlFilteringRows.length, 1, "一级触点应补出内容行，但close控件不得占行");
 assert.equal(controlFilteringRows[0].itemName, "轮播内容-3");
 assert.deepEqual(Array.from(controlFilteringRows[0].combinedPositionIds), ["block_pop2"]);
+
+const ordinaryCarouselRows = exportableCarouselPositions([
+  carouselEntry("pop0", 5, 0),
+  carouselEntry("lhzlb0", 7, 1)
+]);
+assert.equal(ordinaryCarouselRows.length, 1, "普通轮播不得额外生成一级触点行");
+assert.equal(ordinaryCarouselRows[0].itemName, "轮播内容-1");
+assert.equal(ordinaryCarouselRows[0].position.clickUv.value, 12);
 
 const orderedNestedRows = exportableCarouselPositions([
   carouselEntry("twopop2pop3", 1, 4),
@@ -230,6 +272,8 @@ assert.match(contentSource, /\^lhzlb\(\\d\+\)\$/, "必须识别一级轮播内�
 assert.match(contentSource, /\^lb\(\\d\)\(\.\*\)\$/, "必须按首位编号把二级轮播内容归入一级触点");
 assert.match(contentSource, /nestedTouchpointIndexes/, "多层轮播必须先收集真实二级触点索引");
 assert.match(contentSource, /knownIndexes\.find\(\(index\) => suffix\.startsWith\(index\)\)/, "二级内容必须按已知触点索引最长前缀识别");
+assert.match(contentSource, /level1TouchpointOnly: true/, "二级轮播的一级触点必须生成独立逻辑行");
+assert.match(contentSource, /level1-touchpoint-\$\{positionEntry\.hierarchy\.level1Group\}/, "一级触点行必须使用独立稳定位置ID");
 assert.match(contentSource, /\^twopop\(\\d\+\)pop\(\\d\+\)\$/, "必须识别二级轮播触点");
 assert.doesNotMatch(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有twopop触点时不得丢弃对应内容行");
 assert.match(contentSource, /synthesizedFromTouchpoint: inner\.contents\.length === 0/, "缺少lbtwo内容节点时必须由同编号twopop触点补出二级轮播内容行");

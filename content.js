@@ -314,6 +314,22 @@
     [...groups.entries()].sort((a, b) => a[0] - b[0]).forEach(([index, group]) => {
       const nestedDescendants = group.descendants.filter((item) => item.nested);
       if (nestedDescendants.length) {
+        const nestedGroupStartIndex = Math.min(
+          ...nestedDescendants.map((item) => item.entry.index),
+          group.topTouchpoint?.index ?? Number.MAX_SAFE_INTEGER
+        );
+        if (group.topTouchpoint) {
+          combined.push(mergeEntries(
+            [group.topTouchpoint],
+            group.topTouchpoint,
+            `一级轮播触点-${index + 1}`,
+            {
+              level1Group: index,
+              level1TouchpointOnly: true,
+              sortIndex: nestedGroupStartIndex
+            }
+          ));
+        }
         const innerGroups = new Map();
         nestedDescendants.forEach((item) => {
           if (!innerGroups.has(item.innerIndex)) innerGroups.set(item.innerIndex, { contents: [], touchpoints: [] });
@@ -321,7 +337,7 @@
           if (item.role === "二级轮播触点") inner.touchpoints.push(item.entry);
           else inner.contents.push(item.entry);
         });
-        [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner]) => {
+        [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner], innerOrder) => {
           const baseEntry = inner.contents[0] || inner.touchpoints[0];
           if (!baseEntry) return;
           const sourceEntries = [...inner.contents, ...inner.touchpoints];
@@ -332,6 +348,7 @@
             {
               level1Group: index,
               level2Group: innerIndex,
+              sortIndex: nestedGroupStartIndex + (innerOrder + 1) / 1000,
               contentParts: inner.contents.length,
               level2Touchpoints: inner.touchpoints.length,
               synthesizedFromTouchpoint: inner.contents.length === 0
@@ -363,7 +380,9 @@
           level2Contents: group.descendants.filter((item) => item.role !== "二级轮播触点").length
       }));
     });
-    return [...combined, ...standalone].sort((a, b) => a.index - b.index);
+    return [...combined, ...standalone].sort((a, b) =>
+      (a.hierarchy?.sortIndex ?? a.index) - (b.hierarchy?.sortIndex ?? b.index)
+    );
   };
   const exportableCarouselPositions = (entries) => combineCarouselPositions(entries).filter((entry) => {
     if (entry.combinedPositionIds?.length) return true;
@@ -422,14 +441,18 @@
           : [positionEntry?.id || "__module"];
         const previousStablePositionId = positionEntry?.hierarchy?.level1Group != null
           ? `carousel:${positionEntry.hierarchy.level1Group}:${
-            positionEntry.hierarchy.level2Group ?? "single"
+            positionEntry.hierarchy.level1TouchpointOnly
+              ? "touchpoint"
+              : (positionEntry.hierarchy.level2Group ?? "single")
           }`
           : (positionEntry?.id || "__module");
         const internalPositionId = positionEntry?.id?.startsWith(`${blockEntry.id}_`)
           ? positionEntry.id.slice(blockEntry.id.length + 1)
           : (positionEntry?.id || "__module");
         const stablePositionId = positionEntry?.hierarchy?.level1Group != null
-          ? previousStablePositionId
+          ? (positionEntry.hierarchy.level1TouchpointOnly
+            ? `level1-touchpoint-${positionEntry.hierarchy.level1Group}`
+            : previousStablePositionId)
           : internalPositionId;
         const stableBlockId = blockEntry.wid || blockEntry.id;
         normalizedRow.legacyId = normalizedRow.id;
