@@ -172,8 +172,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.5", "发布版本必须为2.6.5");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.5"/, "内容脚本重注入守卫必须同步到2.6.5");
+assert.equal(manifest.version, "2.6.6", "发布版本必须为2.6.6");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.6"/, "内容脚本重注入守卫必须同步到2.6.6");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -247,6 +247,9 @@ assert.match(previewHtml, /id="uploadTemplate"[\s\S]*上传改好模板/, "Excel
 assert.match(previewHtml, /id="confirmDirect"[\s\S]*确认当前 A\/B\/C 文案/, "Excel 预览窗口必须允许直接确认已编辑的 A、B、C");
 assert.match(previewHtml, /id="exportFinal"[\s\S]*下载成品 Excel/, "最终数据表必须在 Excel 预览窗口下载");
 assert.match(previewCss, /\.upload-step \{[^}]*border: 2px solid #f59e0b/, "模板上传区域必须高亮显示");
+assert.match(previewCss, /body \{[^}]*height: 100vh[^}]*display: flex[^}]*overflow: hidden/, "Excel 预览必须使用全视口弹性布局扩大表格区域");
+assert.match(previewCss, /\.table-wrap \{[^}]*flex: 1 1 auto/, "Excel 表格必须占用顶部控件之外的剩余高度");
+assert.doesNotMatch(previewHtml, /LIP文案模板/, "不得显示与下载/上传文案模板重复的 LIP 模板按钮");
 assert.match(previewSource, /_装修诊断_文案模板_/, "模板文件名必须明确标记为文案模板");
 assert.match(previewSource, /_装修诊断_最终数据表_/, "成品文件名必须明确标记为最终数据表");
 assert.match(previewSource, /state\.templateTextById/, "用户修改后的 A、B、C 必须通过稳定 ID 回填");
