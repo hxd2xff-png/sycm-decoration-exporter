@@ -1,6 +1,6 @@
 (() => {
-  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.9") return;
-  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.9";
+  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.10") return;
+  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.10";
   const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
   const buffer = [];
   let lastSnapshot = null;
@@ -102,24 +102,11 @@
     const itemName = node.getAttribute("data-title") || node.getAttribute("title") || `点击区域-${index + 1}`;
     return { itemName, description };
   };
-  const floorCandidateStatus = (floor) => {
+  const floorCandidateStatus = (floor, authoritativeContainers = []) => {
     if (!floor?.isConnected) return { eligible: false, reason: "disconnected" };
-    if (floor.hidden || floor.getAttribute?.("aria-hidden") === "true") {
-      return { eligible: false, reason: "hidden-attribute" };
-    }
-    let current = floor;
-    while (current?.nodeType === 1) {
-      const style = current.ownerDocument?.defaultView?.getComputedStyle?.(current) ||
-        globalThis.getComputedStyle?.(current);
-      if (style?.display === "none") return { eligible: false, reason: "display-none" };
-      if (style?.visibility === "hidden" || style?.visibility === "collapse") {
-        return { eligible: false, reason: "visibility-hidden" };
-      }
-      current = current.parentElement;
-    }
-    const rect = floor.getBoundingClientRect?.();
-    if (!rect || rect.width <= 0 || rect.height <= 0) {
-      return { eligible: false, reason: "zero-layout-size" };
+    if (authoritativeContainers.length &&
+      !authoritativeContainers.some((container) => container.contains(floor))) {
+      return { eligible: false, reason: "outside-content-flow" };
     }
     return { eligible: true, reason: "" };
   };
@@ -127,8 +114,14 @@
     const floors = [];
     const excluded = [];
     const seenIds = new Set();
-    [...root.querySelectorAll("[id^='floorId-']")].forEach((floor) => {
-      const status = floorCandidateStatus(floor);
+    const candidates = [...root.querySelectorAll("[id^='floorId-']")];
+    const authoritativeContainers = [...root.querySelectorAll(".module-list-wrapper")]
+      .filter((container) =>
+        typeof container.contains === "function" &&
+        candidates.some((floor) => container.contains(floor))
+      );
+    candidates.forEach((floor) => {
+      const status = floorCandidateStatus(floor, authoritativeContainers);
       if (!status.eligible) {
         excluded.push({ id: floor.id || "", reason: status.reason });
         return;
