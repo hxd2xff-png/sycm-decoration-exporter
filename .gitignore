@@ -3,3 +3,6 @@ tests/generated-*
 .DS_Store
 Thumbs.db
 .worktrees/
+outputs/
+_project_archive/
+node_modules/
