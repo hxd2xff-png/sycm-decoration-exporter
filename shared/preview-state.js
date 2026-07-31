@@ -72,6 +72,14 @@
   });
   const editableValue = (row, key) =>
     own(row.custom, key) ? String(row.custom[key] ?? "") : String(row[key] ?? "");
+  const captureSelection = (rows) =>
+    new Map(rows.map((row) => [rowIdentity(row), row.selected !== false]));
+  const restoreSelection = (rows, previous) => rows.map((row) => ({
+    ...row,
+    selected: previous?.has(rowIdentity(row))
+      ? previous.get(rowIdentity(row))
+      : row.selected !== false
+  }));
 
   globalThis.SycmPreviewState = {
     blockIdentity,
@@ -81,6 +89,8 @@
     compareCapture,
     canAuthorizeTemplate,
     policyGate,
-    editableValue
+    editableValue,
+    captureSelection,
+    restoreSelection
   };
 })();

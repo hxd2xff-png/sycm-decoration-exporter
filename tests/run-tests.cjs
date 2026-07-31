@@ -66,6 +66,20 @@ assert.deepEqual(
 assert.equal(previewState.policyGate({ pending: true }).blocked, true);
 assert.match(previewState.policyGate({ pending: true }).message, /请先确认当前口径/);
 assert.equal(previewState.editableValue({ itemName: "默认", custom: { itemName: "" } }, "itemName"), "", "用户主动清空A/B/C必须保持空白");
+const selectionBeforeRefresh = previewState.captureSelection([
+  { id: "row-a", selected: false },
+  { id: "row-b", selected: true }
+]);
+const selectionAfterRefresh = previewState.restoreSelection([
+  { id: "row-a", selected: true },
+  { id: "row-b", selected: true },
+  { id: "row-new", selected: true }
+], selectionBeforeRefresh);
+assert.deepEqual(
+  Array.from(selectionAfterRefresh, (row) => row.selected),
+  [false, true, true],
+  "刷新口径后必须保留旧行选择，新行默认选中"
+);
 const carouselContext = {
   console,
   globalThis: null,
@@ -283,6 +297,33 @@ assert.deepEqual(
 );
 assert.equal(ordinarySeparateRows[0].position.clickUv.value, 5);
 assert.equal(ordinarySeparateRows[1].position.clickUv.value, 7);
+
+const multiDigitNestedRows = exportableCarouselPositions([
+  carouselEntry("pop10", 100, 0),
+  carouselEntry("lbtwo10lb12a", 20, 1),
+  carouselEntry("twopop10pop12", 2, 2)
+]);
+assert.ok(
+  multiDigitNestedRows.some((entry) =>
+    entry.hierarchy?.level1Group === 10 && entry.hierarchy?.level2Group === 12
+  ),
+  "多位一级和二级轮播编号必须按已知触点归组"
+);
+
+const mixedCarouselRows = exportableCarouselPositions([
+  carouselEntry("hero", 1, 0),
+  carouselEntry("pop2", 2, 1),
+  carouselEntry("lhzlb2", 20, 2),
+  carouselEntry("middle", 3, 3),
+  carouselEntry("pop0", 4, 4),
+  carouselEntry("lhzlb0", 40, 5),
+  carouselEntry("tail", 5, 6)
+]);
+assert.deepEqual(
+  Array.from(mixedCarouselRows, (entry) => entry.hierarchy?.level1Group ?? entry.id.split("_").pop()),
+  ["hero", 0, "middle", 2, "tail"],
+  "轮播组按逻辑编号排序时不得跨过穿插的普通内容"
+);
 const ordinaryContentOnlyRows = exportableCarouselPositions([
   carouselEntry("pop0", 5, 0),
   carouselEntry("lhzlb0", 7, 1)
@@ -389,6 +430,21 @@ assert.equal(rows[0].itemPayUsers, 7);
 assert.equal(rows[0].itemClickRate, 0.0118);
 assert.equal(rows[0].uv, 40508);
 assert.deepEqual(Array.from(model.validateRows(rows)), []);
+const explicitZeroRates = model.normalizeRow({
+  structureName: "零值模块", itemName: "零值内容",
+  itemClickUsers: 10, itemPayUsers: 2, moduleClickUsers: 20, modulePayUsers: 4, uv: 100,
+  itemClickRate: 0, itemPayConversionRate: 0, moduleClickRate: 0, moduleConversionRate: 0
+});
+assert.deepEqual(
+  [
+    explicitZeroRates.itemClickRate,
+    explicitZeroRates.itemPayConversionRate,
+    explicitZeroRates.moduleClickRate,
+    explicitZeroRates.moduleConversionRate
+  ],
+  [0, 0, 0, 0],
+  "接口明确返回的零比例不得被回算覆盖"
+);
 
 rows[0].custom = { structureName: "首屏", itemName: "主推1", description: "自定义描述" };
 const fixed = rows.map((row) => Array.from(model.toFixedRow(row, true)));
@@ -423,8 +479,12 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.12", "发布版本必须为2.6.12");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.12"/, "内容脚本重注入守卫必须同步到2.6.12");
+assert.equal(manifest.version, "2.6.13", "发布版本必须为2.6.13");
+assert.match(contentSource, /CONTENT_VERSION = "2\.6\.13"/, "内容脚本版本必须同步到2.6.13");
+assert.match(contentSource, /previousContentInstance\?\.version[\s\S]*previousContentInstance\.alive/, "重注入守卫必须校验旧实例仍存活");
+assert.match(contentSource, /activeMetricKey[\s\S]*renderActiveDiagnosticMetric/, "动态模块稳定后必须按当前指标重绘");
+assert.match(contentSource, /ordinaryTouchpointOnly[\s\S]*ordinary-touchpoint/, "普通轮播触点必须使用独立稳定ID");
+assert.match(contentSource, /level2TouchpointOnly[\s\S]*level2-touchpoint/, "二级轮播触点必须使用独立稳定ID");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -465,11 +525,11 @@ assert.match(contentSource, /synthesizedNestedCarouselRows/, "审计必须记录
 assert.match(contentSource, /logicalCarouselRowsByBlock/, "审计必须按大模块记录最终逻辑轮播行数");
 assert.match(contentSource, /\^pop\(\\d\+\)\$/, "必须识别一级轮播触点");
 assert.match(contentSource, /\^lhzlb\(\\d\+\)\$/, "必须识别一级轮播内容");
-assert.match(contentSource, /\^lb\(\\d\)\(\.\*\)\$/, "必须按首位编号把二级轮播内容归入一级触点");
+assert.match(contentSource, /legacyLevel1Identity/, "旧式二级轮播内容必须使用已知一级触点编号归组");
 assert.match(contentSource, /nestedTouchpointIndexes/, "多层轮播必须先收集真实二级触点索引");
 assert.match(contentSource, /knownIndexes\.find\(\(index\) => suffix\.startsWith\(index\)\)/, "二级内容必须按已知触点索引最长前缀识别");
 assert.match(contentSource, /level1TouchpointOnly: true/, "二级轮播的一级触点必须生成独立逻辑行");
-assert.match(contentSource, /level1-touchpoint-\$\{positionEntry\.hierarchy\.level1Group\}/, "一级触点行必须使用独立稳定位置ID");
+assert.match(contentSource, /carousel:\$\{positionEntry\.hierarchy\.level1Group\}:level1-touchpoint/, "一级触点行必须使用独立稳定位置ID");
 assert.match(contentSource, /\^twopop\(\\d\+\)pop\(\\d\+\)\$/, "必须识别二级轮播触点");
 assert.doesNotMatch(contentSource, /if \(!inner\.contents\.length\) return;/, "二级轮播只有twopop触点时不得丢弃对应内容行");
 assert.match(contentSource, /synthesizedFromTouchpoint: policy\.mergeTouchpoints && inner\.contents\.length === 0/, "合并口径下缺少lbtwo内容节点时必须由同编号twopop触点补出二级轮播内容行");

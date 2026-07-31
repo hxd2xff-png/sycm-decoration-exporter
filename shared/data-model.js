@@ -69,12 +69,12 @@
       description
     };
     for (const key of KEYS.slice(3)) row[key] = number(first(obj, key), RATE_KEYS.has(key));
-    if (!row.itemClickRate && row.itemClickUsers != null && row.uv) row.itemClickRate = row.itemClickUsers / row.uv;
-    if (!row.itemPayConversionRate && row.itemPayUsers != null && row.itemClickUsers) {
+    if (row.itemClickRate == null && row.itemClickUsers != null && row.uv) row.itemClickRate = row.itemClickUsers / row.uv;
+    if (row.itemPayConversionRate == null && row.itemPayUsers != null && row.itemClickUsers) {
       row.itemPayConversionRate = row.itemPayUsers / row.itemClickUsers;
     }
-    if (!row.moduleClickRate && row.moduleClickUsers != null && row.uv) row.moduleClickRate = row.moduleClickUsers / row.uv;
-    if (!row.moduleConversionRate && row.modulePayUsers != null && row.moduleClickUsers) {
+    if (row.moduleClickRate == null && row.moduleClickUsers != null && row.uv) row.moduleClickRate = row.moduleClickUsers / row.uv;
+    if (row.moduleConversionRate == null && row.modulePayUsers != null && row.moduleClickUsers) {
       row.moduleConversionRate = row.modulePayUsers / row.moduleClickUsers;
     }
     if (!structureName || !itemName) row.warning = "模块层级名称不完整，请在导出前确认文案";

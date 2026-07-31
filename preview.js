@@ -316,11 +316,14 @@ const render = () => {
   syncGlobalSelection();
   const selected = state.rows.filter((row) => row.selected).length;
   const warnings = state.rows.filter((row) => row.warning).length;
+  const missingApiRows = state.rows.filter((row) => row.warningCode === "missing-api-data").length;
   els.summary.textContent = `共 ${state.rows.length} 行 · 已选 ${selected} 行 · A/B/C可自定义`;
   els.notice.classList.toggle("hidden", !warnings);
-  els.notice.textContent = warnings ? `${warnings} 行模块名称或层级识别不完整。` : "";
+  els.notice.textContent = missingApiRows
+    ? `${missingApiRows} 行对应的页面模块在当前统计日期接口无数据，D～K 保持空白。`
+    : (warnings ? `${warnings} 行模块名称或层级识别不完整。` : "");
 };
-const load = async () => {
+const load = async (previousSelection = null) => {
   els.validation.textContent = "";
   const data = await chrome.storage.local.get("sycmExportSnapshot");
   state.snapshot = data.sycmExportSnapshot || null;
@@ -333,7 +336,7 @@ const load = async () => {
     state.policyInitialized = true;
     updatePolicyUi();
   }
-  state.rows = SycmPreviewState.groupRows((state.snapshot?.rows || []).map((row) => {
+  state.rows = SycmPreviewState.restoreSelection(SycmPreviewState.groupRows((state.snapshot?.rows || []).map((row) => {
     const templateText = templateTextForRow(row);
     return {
       ...row,
@@ -350,7 +353,7 @@ const load = async () => {
           : SycmPreviewState.editableValue({ ...row, custom: row.custom || {} }, "description")
       }
     };
-  }));
+  })), previousSelection);
   els.meta.textContent = state.snapshot
     ? `${state.snapshot.shopName} · ${new Date(state.snapshot.capturedAt).toLocaleString("zh-CN")} · ${
       state.snapshot.audit
@@ -362,6 +365,7 @@ const load = async () => {
 };
 const refreshForPolicy = async (policy) => {
   const token = ++state.policyRefreshToken;
+  const previousSelection = SycmPreviewState.captureSelection(state.rows);
   state.policyBusy = true;
   updatePolicyUi();
   try {
@@ -371,7 +375,7 @@ const refreshForPolicy = async (policy) => {
     });
     if (!result?.ok) throw new Error(result?.error || "页面数据重新读取失败");
     if (token !== state.policyRefreshToken) return;
-    await load();
+    await load(previousSelection);
   } catch (error) {
     if (token !== state.policyRefreshToken) return;
     els.validation.textContent = String(error?.message || error);

@@ -1,6 +1,9 @@
 (() => {
-  if (globalThis.__SYCM_EXPORT_CONTENT_READY__ === "2.6.12") return;
-  globalThis.__SYCM_EXPORT_CONTENT_READY__ = "2.6.12";
+  const CONTENT_VERSION = "2.6.13";
+  const previousContentInstance = globalThis.__SYCM_EXPORT_CONTENT_READY__;
+  if (previousContentInstance?.version === CONTENT_VERSION && previousContentInstance.alive) return;
+  const contentInstance = { version: CONTENT_VERSION, alive: true, port: null };
+  globalThis.__SYCM_EXPORT_CONTENT_READY__ = contentInstance;
   const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
   const buffer = [];
   let lastSnapshot = null;
@@ -8,6 +11,7 @@
   let sycmDiagnosticData = null;
   let refreshDiagnosticSnapshot = null;
   let activeCarouselPolicy = SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT);
+  let activeMetricKey = "clickCnt";
 
   const getText = (root, selectors) => {
     for (const selector of selectors) {
@@ -250,11 +254,15 @@
     const groups = new Map();
     const standalone = [];
     const nestedTouchpointIndexes = new Map();
+    const knownLevel1Indexes = new Set();
     entries.forEach((entry) => {
       const suffix = entry.id.split("_").pop() || "";
+      const topMatch = suffix.match(/^pop(\d+)$/);
+      if (topMatch) knownLevel1Indexes.add(Number(topMatch[1]));
       const match = suffix.match(/^twopop(\d+)pop(\d+)$/);
       if (!match) return;
       const outerIndex = Number(match[1]);
+      knownLevel1Indexes.add(outerIndex);
       if (!nestedTouchpointIndexes.has(outerIndex)) nestedTouchpointIndexes.set(outerIndex, new Set());
       nestedTouchpointIndexes.get(outerIndex).add(Number(match[2]));
     });
@@ -275,6 +283,14 @@
       if (!groups.has(index)) groups.set(index, { topTouchpoint: null, descendants: [] });
       return groups.get(index);
     };
+    const legacyLevel1Identity = (suffix) => {
+      const known = [...knownLevel1Indexes].map(String)
+        .sort((a, b) => b.length - a.length || Number(a) - Number(b));
+      const prefix = known.find((index) => suffix.startsWith(index));
+      if (prefix != null) return { outerIndex: Number(prefix), remainder: suffix.slice(prefix.length) };
+      const fallback = suffix.match(/^(\d)(.*)$/);
+      return fallback ? { outerIndex: Number(fallback[1]), remainder: fallback[2] } : null;
+    };
     entries.forEach((entry) => {
       const suffix = entry.id.split("_").pop() || "";
       let match = suffix.match(/^pop(\d+)$/);
@@ -287,9 +303,16 @@
         groupFor(Number(match[1])).descendants.push({ entry, role: "轮播内容" });
         return;
       }
-      match = suffix.match(/^lb(\d)(.*)$/);
+      match = suffix.match(/^lb(?!two)(.+)$/);
       if (match) {
-        groupFor(Number(match[1])).descendants.push({ entry, role: "二级轮播内容" });
+        const identity = legacyLevel1Identity(match[1]);
+        if (!identity) {
+          standalone.push(entry);
+          return;
+        }
+        groupFor(identity.outerIndex).descendants.push({
+          entry, role: "二级轮播内容", legacyRemainder: identity.remainder
+        });
         return;
       }
       match = suffix.match(/^lbtwo(\d+)lb(.+)$/);
@@ -318,11 +341,18 @@
       }
       standalone.push(entry);
     });
-    const carouselIndexes = [...groups.values()].flatMap((group) => [
-      group.topTouchpoint?.index,
-      ...group.descendants.map((item) => item.entry.index)
-    ]).filter(Number.isFinite);
-    const carouselAnchor = carouselIndexes.length ? Math.min(...carouselIndexes) : 0;
+    const sortedGroupEntries = [...groups.entries()].sort((a, b) => a[0] - b[0]);
+    const anchorSlots = [...groups.values()].map((group) => {
+      const indexes = [
+        group.topTouchpoint?.index,
+        ...group.descendants.map((item) => item.entry.index)
+      ].filter(Number.isFinite);
+      return indexes.length ? Math.min(...indexes) : 0;
+    }).sort((a, b) => a - b);
+    const groupAnchors = new Map(
+      sortedGroupEntries.map(([index], order) => [index, anchorSlots[order] ?? 0])
+    );
+    let carouselAnchor = 0;
     let carouselOrder = 0;
     const nextCarouselSortIndex = () => carouselAnchor + (++carouselOrder / 10000);
     const orderedCarouselEntry = (entry) => ({
@@ -362,7 +392,9 @@
       };
     };
     const combined = [];
-    [...groups.entries()].sort((a, b) => a[0] - b[0]).forEach(([index, group]) => {
+    sortedGroupEntries.forEach(([index, group]) => {
+      carouselAnchor = groupAnchors.get(index) ?? 0;
+      carouselOrder = 0;
       const nestedDescendants = group.descendants.filter((item) => item.nested);
       if (nestedDescendants.length) {
         if (group.topTouchpoint) {
@@ -506,6 +538,14 @@
     };
     return;
   }
+  try {
+    contentInstance.port = chrome.runtime.connect({ name: "sycm-content-lifecycle" });
+    contentInstance.port.onDisconnect.addListener(() => {
+      contentInstance.alive = false;
+    });
+  } catch {
+    contentInstance.alive = false;
+  }
   const diagnosticRows = (
     response,
     registry = buildDiagnosticRegistry(response, domRegistryResolver),
@@ -552,6 +592,10 @@
           moduleConversionRate: metricValue(block, "lePayRate", true),
           uv
         }, { source: "sycm-diagnostic", index: `${blockIndex}-${positionIndex}` });
+        if (blockEntry.missingApiData) {
+          normalizedRow.warningCode = "missing-api-data";
+          normalizedRow.warning = "页面存在，当前统计日期接口无数据";
+        }
         const sourcePositionIds = positionEntry?.combinedPositionIds?.length
           ? [...positionEntry.combinedPositionIds].sort()
           : [positionEntry?.id || "__module"];
@@ -567,8 +611,14 @@
           : (positionEntry?.id || "__module");
         const stablePositionId = positionEntry?.hierarchy?.level1Group != null
           ? (positionEntry.hierarchy.level1TouchpointOnly
-            ? `level1-touchpoint-${positionEntry.hierarchy.level1Group}`
-            : previousStablePositionId)
+            ? `carousel:${positionEntry.hierarchy.level1Group}:level1-touchpoint`
+            : (positionEntry.hierarchy.ordinaryTouchpointOnly
+              ? `carousel:${positionEntry.hierarchy.level1Group}:ordinary-touchpoint`
+              : (positionEntry.hierarchy.level2TouchpointOnly
+                ? `carousel:${positionEntry.hierarchy.level1Group}:level2-touchpoint:${positionEntry.hierarchy.level2Group}`
+                : `carousel:${positionEntry.hierarchy.level1Group}:content:${
+                  positionEntry.hierarchy.level2Group ?? "single"
+                }`)))
           : internalPositionId;
         const stableBlockId = blockEntry.wid || blockEntry.id;
         normalizedRow.legacyId = normalizedRow.id;
@@ -799,6 +849,8 @@
       target.append(frame);
     });
   };
+  const renderActiveDiagnosticMetric = (response) =>
+    renderDiagnosticMetric(response, activeMetricKey);
   const initSycmDetailPreview = async () => {
     if (location.hostname !== "market.m.taobao.com") return;
     let response = null;
@@ -909,6 +961,7 @@
         if (stableTicks >= 3 || stableTicks === 0) {
           refreshSnapshot();
           updateAudit();
+          renderActiveDiagnosticMetric(response);
         }
         if (stableTicks >= 6) clearInterval(stabilizationTimer);
       }, 500);
@@ -924,9 +977,10 @@
         if (button.dataset.key) {
           await refreshFromCurrentPage();
           updateAudit();
+          activeMetricKey = button.dataset.key;
           bar.querySelectorAll("button[data-key]").forEach((item) => { item.style.background = "#bfbfbf"; });
           button.style.background = "#03a9f4";
-          renderDiagnosticMetric(response, button.dataset.key);
+          renderActiveDiagnosticMetric(response);
         } else if (button.dataset.action === "table") {
           await refreshFromCurrentPage();
           updateAudit();
@@ -972,10 +1026,11 @@
         if (event.target.value) {
           await refreshFromCurrentPage();
           updateAudit();
-          renderDiagnosticMetric(response, event.target.value);
+          activeMetricKey = event.target.value;
+          renderActiveDiagnosticMetric(response);
         }
       });
-      renderDiagnosticMetric(response, "clickCnt");
+      renderActiveDiagnosticMetric(response);
     }, 300);
   };
   const collect = () => {
