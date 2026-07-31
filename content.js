@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_VERSION = "2.6.13";
+  const CONTENT_VERSION = "2.6.14";
   const previousContentInstance = globalThis.__SYCM_EXPORT_CONTENT_READY__;
   if (previousContentInstance?.version === CONTENT_VERSION && previousContentInstance.alive) return;
   const contentInstance = { version: CONTENT_VERSION, alive: true, port: null };
@@ -1167,11 +1167,14 @@
       }
       const policy = SycmCarouselPolicy.normalize(message.carouselPolicy || activeCarouselPolicy);
       refreshDiagnosticSnapshot(policy)
-        .then((snapshot) => sendResponse({
-          ok: true,
-          rowCount: snapshot?.rows?.length || 0,
-          carouselPolicy: snapshot?.audit?.carouselPolicy || policy
-        }))
+        .then(async (snapshot) => {
+          await chrome.storage.local.set({ sycmExportSnapshot: snapshot });
+          sendResponse({
+            ok: true,
+            rowCount: snapshot?.rows?.length || 0,
+            carouselPolicy: snapshot?.audit?.carouselPolicy || policy
+          });
+        })
         .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
       return true;
     }
