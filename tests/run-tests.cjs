@@ -218,12 +218,12 @@ const nestedWithLevelOneRows = exportableCarouselPositions(nestedWithLevelOneTou
 assert.deepEqual(
   Array.from(nestedWithLevelOneRows, (entry) => entry.itemName),
   [
-    "一级轮播触点-1",
+    "一级触点1",
     "二级轮播内容-1.1",
     "二级轮播内容-1.2",
     "二级轮播内容-1.3",
     "二级轮播内容-1.4",
-    "一级轮播触点-2",
+    "一级触点2",
     "二级轮播内容-2.1",
     "二级轮播内容-2.2",
     "二级轮播内容-2.3"
@@ -293,10 +293,19 @@ const ordinarySeparateRows = exportableCarouselPositions([
 ], { mergeTouchpoints: false, standaloneTouchpoints: true });
 assert.deepEqual(
   Array.from(ordinarySeparateRows, (entry) => entry.itemName),
-  ["普通轮播触点-1", "轮播内容-1"]
+  ["轮播触点1", "轮播内容-1"]
 );
 assert.equal(ordinarySeparateRows[0].position.clickUv.value, 5);
 assert.equal(ordinarySeparateRows[1].position.clickUv.value, 7);
+const ordinaryWithoutTouchpointRows = exportableCarouselPositions([
+  carouselEntry("lhzlb0", 7, 0)
+], { mergeTouchpoints: false, standaloneTouchpoints: true });
+assert.equal(ordinaryWithoutTouchpointRows.length, 1, "普通轮播没有真实触点时不得补造触点行");
+assert.equal(
+  ordinaryWithoutTouchpointRows.some((entry) => entry.hierarchy?.ordinaryTouchpointOnly),
+  false,
+  "没有 pop 触点的普通轮播不得标记为触点"
+);
 
 const multiDigitNestedRows = exportableCarouselPositions([
   carouselEntry("pop10", 100, 0),
@@ -355,16 +364,30 @@ const nestedSeparateRows = exportableCarouselPositions(
 );
 assert.deepEqual(
   Array.from(nestedSeparateRows, (entry) => entry.itemName),
-  ["一级轮播触点-1", "二级轮播触点-1.1", "二级轮播内容-1.1"]
+  ["一级触点1", "二级触点1.1", "二级轮播内容-1.1"]
 );
 assert.deepEqual(Array.from(nestedSeparateRows, (entry) => entry.position.clickUv.value), [100, 1, 10]);
+const duplicateNestedTouchpointRows = exportableCarouselPositions([
+  carouselEntry("pop0", 100, 0),
+  carouselEntry("lbtwo0lb0", 10, 1),
+  carouselEntry("twopop0pop0", 1, 2),
+  { ...carouselEntry("twopop0pop0", 2, 3), id: "duplicate_block_twopop0pop0" }
+], { mergeTouchpoints: false, standaloneTouchpoints: true });
+assert.deepEqual(
+  Array.from(
+    duplicateNestedTouchpointRows.filter((entry) => entry.hierarchy?.level2TouchpointOnly),
+    (entry) => entry.itemName
+  ),
+  ["二级触点1.1（1）", "二级触点1.1（2）"],
+  "同一逻辑编号存在多个真实二级触点时必须生成不重名的默认名称"
+);
 const nestedContentOnlyRows = exportableCarouselPositions(
   nestedPolicyEntries,
   { mergeTouchpoints: false, standaloneTouchpoints: false }
 );
 assert.deepEqual(
   Array.from(nestedContentOnlyRows, (entry) => entry.itemName),
-  ["一级轮播触点-1", "二级轮播内容-1.1"]
+  ["一级触点1", "二级轮播内容-1.1"]
 );
 assert.deepEqual(Array.from(nestedContentOnlyRows, (entry) => entry.position.clickUv.value), [100, 10]);
 const shuffledNestedSeparateRows = exportableCarouselPositions([
@@ -378,8 +401,8 @@ const shuffledNestedSeparateRows = exportableCarouselPositions([
 assert.deepEqual(
   Array.from(shuffledNestedSeparateRows, (entry) => entry.itemName),
   [
-    "一级轮播触点-1", "二级轮播触点-1.2", "二级轮播内容-1.2",
-    "一级轮播触点-2", "二级轮播触点-2.2", "二级轮播内容-2.2"
+    "一级触点1", "二级触点1.2", "二级轮播内容-1.2",
+    "一级触点2", "二级触点2.2", "二级轮播内容-2.2"
   ],
   "二级轮播必须先按一级编号、再按二级编号排列，且触点紧邻对应内容"
 );
@@ -479,8 +502,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.14", "发布版本必须为2.6.14");
-assert.match(contentSource, /CONTENT_VERSION = "2\.6\.14"/, "内容脚本版本必须同步到2.6.14");
+assert.equal(manifest.version, "2.6.15", "发布版本必须为2.6.15");
+assert.match(contentSource, /CONTENT_VERSION = "2\.6\.15"/, "内容脚本版本必须同步到2.6.15");
 assert.match(contentSource, /previousContentInstance\?\.version[\s\S]*previousContentInstance\.alive/, "重注入守卫必须校验旧实例仍存活");
 assert.match(contentSource, /activeMetricKey[\s\S]*renderActiveDiagnosticMetric/, "动态模块稳定后必须按当前指标重绘");
 assert.match(
@@ -569,7 +592,9 @@ assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC[\s\S]*carouselPolicy/, "
 assert.match(previewSource, /policyPending[\s\S]*downloadTemplate\.disabled/, "口径待确认时必须禁用模板下载");
 assert.match(previewSource, /policyPending[\s\S]*confirmDirect\.disabled/, "口径待确认时必须禁用A-B-C确认");
 assert.match(previewSource, /metadata: \{ carouselPolicy: state\.confirmedPolicy \}/, "下载模板必须写入已确认轮播口径");
-assert.match(previewSource, /imported\.carouselPolicy[\s\S]*SycmCarouselPolicy\.equals/, "上传模板必须核对轮播口径");
+assert.match(previewSource, /imported\.carouselPolicy[\s\S]*state\.confirmedPolicy = templatePolicy[\s\S]*refreshForPolicy\(templatePolicy\)/, "上传模板必须自动采用并刷新模板保存的轮播口径");
+assert.match(previewSource, /state\.templatePolicyLocked = matched > 0/, "模板至少匹配一行后才允许锁定轮播口径");
+assert.match(previewSource, /unlockCarouselPolicy[\s\S]*invalidateAuthorization/, "解除模板口径必须同步清除模板授权");
 const previewStateSource = fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8");
 const previewCss = fs.readFileSync(path.join(root, "preview.css"), "utf8");
 assert.match(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), /const rowHeight = Math\.min\(120/, "多级轮播描述必须动态增加 Excel 行高");

@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_VERSION = "2.6.14";
+  const CONTENT_VERSION = "2.6.15";
   const previousContentInstance = globalThis.__SYCM_EXPORT_CONTENT_READY__;
   if (previousContentInstance?.version === CONTENT_VERSION && previousContentInstance.alive) return;
   const contentInstance = { version: CONTENT_VERSION, alive: true, port: null };
@@ -401,7 +401,7 @@
           combined.push(mergeEntries(
             [group.topTouchpoint],
             group.topTouchpoint,
-            `一级轮播触点-${index + 1}`,
+            `一级触点${index + 1}`,
             {
               level1Group: index,
               level1TouchpointOnly: true,
@@ -423,11 +423,11 @@
             inner.touchpoints
               .sort((a, b) => a.index - b.index)
               .forEach((touchpoint, touchpointOrder) => {
-              const suffix = inner.touchpoints.length > 1 ? `-${touchpointOrder + 1}` : "";
+              const suffix = inner.touchpoints.length > 1 ? `（${touchpointOrder + 1}）` : "";
               combined.push(mergeEntries(
                 [touchpoint],
                 touchpoint,
-                `二级轮播触点-${index + 1}.${innerIndex + 1}${suffix}`,
+                `二级触点${index + 1}.${innerIndex + 1}${suffix}`,
                 {
                   level1Group: index,
                   level2Group: innerIndex,
@@ -475,7 +475,7 @@
           combined.push(mergeEntries(
             [group.topTouchpoint],
             group.topTouchpoint,
-            `普通轮播触点-${index + 1}`,
+            `轮播触点${index + 1}`,
             {
               level1Group: index,
               ordinaryTouchpointOnly: true,
@@ -495,7 +495,7 @@
         combined.push(mergeEntries(
           [group.topTouchpoint],
           group.topTouchpoint,
-          `普通轮播触点-${index + 1}`,
+          `轮播触点${index + 1}`,
           {
             level1Group: index,
             ordinaryTouchpointOnly: true,
@@ -572,9 +572,9 @@
           match = suffix.match(/^lbtwo(\d+)lb(.+)$/);
           if (match) return `二级轮播内容-${Number(match[1]) + 1}.${match[2]}`;
           match = suffix.match(/^twopop(\d+)pop(\d+)$/);
-          if (match) return `二级轮播触点-${Number(match[1]) + 1}.${Number(match[2]) + 1}`;
+          if (match) return `二级触点${Number(match[1]) + 1}.${Number(match[2]) + 1}`;
           match = suffix.match(/^pop(\d+)$/);
-          if (match) return `一级轮播触点-${Number(match[1]) + 1}`;
+          if (match) return `一级触点${Number(match[1]) + 1}`;
           return `子模块-${positionIndex + 1}`;
         })();
         const normalizedRow = SycmDataModel.normalizeRow({

@@ -7,7 +7,8 @@ const state = {
   policyPending: false,
   policyRefreshToken: 0,
   policyBusy: false,
-  policyInitialized: false
+  policyInitialized: false,
+  templatePolicyLocked: false
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -33,6 +34,7 @@ const els = {
   mergeTouchpoints: document.querySelector("#mergeTouchpoints"),
   standaloneTouchpoints: document.querySelector("#standaloneTouchpoints"),
   confirmCarouselPolicy: document.querySelector("#confirmCarouselPolicy"),
+  unlockCarouselPolicy: document.querySelector("#unlockCarouselPolicy"),
   carouselPolicyStatus: document.querySelector("#carouselPolicyStatus"),
   validation: document.querySelector("#validation")
 };
@@ -75,18 +77,25 @@ const updatePolicyUi = () => {
   const isDefault = SycmCarouselPolicy.isDefault(policy);
   els.mergeTouchpoints.checked = policy.mergeTouchpoints;
   els.standaloneTouchpoints.checked = policy.standaloneTouchpoints;
-  els.standaloneTouchpoints.disabled = policy.mergeTouchpoints || state.policyBusy;
-  els.mergeTouchpoints.disabled = state.policyBusy;
+  els.standaloneTouchpoints.disabled =
+    state.templatePolicyLocked || policy.mergeTouchpoints || state.policyBusy;
+  els.mergeTouchpoints.disabled = state.templatePolicyLocked || state.policyBusy;
   els.carouselPolicy.classList.toggle("pending", state.policyPending);
-  els.confirmCarouselPolicy.disabled = !state.policyPending || state.policyBusy;
+  els.confirmCarouselPolicy.disabled =
+    state.templatePolicyLocked || !state.policyPending || state.policyBusy;
+  els.unlockCarouselPolicy.classList.toggle("hidden", !state.templatePolicyLocked);
   els.confirmCarouselPolicy.textContent = state.policyPending
     ? "确认当前口径"
-    : (isDefault ? "当前为默认口径" : "当前口径已确认");
+    : (state.templatePolicyLocked
+      ? "已按上传模板锁定"
+      : (isDefault ? "当前为默认口径" : "当前口径已确认"));
   els.carouselPolicyStatus.textContent = state.policyBusy
     ? "正在按当前选择重新计算模块与行数…"
-    : (state.policyPending
+    : (state.templatePolicyLocked
+      ? "已采用上传模板保存的轮播口径；结构新增或减少仍会提醒"
+      : (state.policyPending
       ? "设置已修改，待确认；模板和数据生成暂不可用"
-      : (isDefault ? "默认口径已生效，无需确认" : "当前非默认口径已确认并生效"));
+      : (isDefault ? "默认口径已生效，无需确认" : "当前非默认口径已确认并生效")));
   const existingStatus = els.conditionStatus.textContent.includes("轮播数据口径")
     ? ""
     : els.conditionStatus.textContent;
@@ -388,6 +397,10 @@ const refreshForPolicy = async (policy) => {
   }
 };
 const applyDraftPolicy = async () => {
+  if (state.templatePolicyLocked) {
+    updatePolicyUi();
+    return;
+  }
   state.draftPolicy = SycmCarouselPolicy.normalize({
     mergeTouchpoints: els.mergeTouchpoints.checked,
     standaloneTouchpoints: els.standaloneTouchpoints.checked
@@ -431,6 +444,14 @@ els.confirmCarouselPolicy.addEventListener("click", async () => {
   await refreshForPolicy(state.confirmedPolicy);
   els.validation.textContent = "轮播数据口径已确认；表格和后续模板将按当前口径生成";
   els.validation.className = "";
+});
+els.unlockCarouselPolicy.addEventListener("click", () => {
+  state.templatePolicyLocked = false;
+  invalidateAuthorization();
+  updatePolicyUi();
+  els.uploadStatus.textContent = "已解除模板轮播口径；请重新确认 A/B/C 或重新上传模板";
+  els.validation.textContent = "模板口径已解除，当前模板授权已失效";
+  els.validation.className = "error";
 });
 const fixedRow = (row, text = null, includeMetrics = true) => {
   const editableText = (key) => text
@@ -514,9 +535,14 @@ const acceptTemplate = async (file) => {
   els.validation.className = "";
   try {
     const imported = await SycmXlsxExporter.importTemplate(file, SycmDataModel.HEADERS);
-    if (imported.carouselPolicy &&
-        !SycmCarouselPolicy.equals(imported.carouselPolicy, state.confirmedPolicy)) {
-      throw new Error("上传模板的轮播数据口径与当前已确认口径不同，请切换并确认对应口径后再上传");
+    if (imported.carouselPolicy) {
+      const templatePolicy = SycmCarouselPolicy.normalize(imported.carouselPolicy);
+      state.templatePolicyLocked = false;
+      state.draftPolicy = templatePolicy;
+      state.confirmedPolicy = templatePolicy;
+      state.policyPending = false;
+      updatePolicyUi();
+      await refreshForPolicy(templatePolicy);
     }
     const {
       resolved,
@@ -538,6 +564,7 @@ const acceptTemplate = async (file) => {
     state.templateOrder = state.rows.filter((row) => row.selected).map((row) => row.id);
     state.templateFileName = file.name;
     const matched = resolved.filter(({ currentRow }) => currentRow).length;
+    state.templatePolicyLocked = matched > 0;
     state.templateMatchedCount = matched;
     state.authorizedCapture = SycmPreviewState.captureRows(state.rows);
     const missing = imported.length - matched;
@@ -571,6 +598,7 @@ const acceptTemplate = async (file) => {
     els.validation.className = changedGroups || missing ? "error" : "";
     render();
   } catch (error) {
+    state.templatePolicyLocked = false;
     state.templateTextById.clear();
     state.templateOrder = [];
     state.templateFileName = "";
@@ -580,6 +608,7 @@ const acceptTemplate = async (file) => {
     state.authorizedCapture = null;
     els.uploadZone.classList.remove("uploaded");
     setAuthorizationMode("", "");
+    updatePolicyUi();
     els.uploadStatus.textContent = "上传失败，请重新选择本插件下载的文案模板";
     els.validation.textContent = String(error?.message || error);
     els.validation.className = "error";
