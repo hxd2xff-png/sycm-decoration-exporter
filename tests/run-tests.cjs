@@ -423,8 +423,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.11", "发布版本必须为2.6.11");
-assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.11"/, "内容脚本重注入守卫必须同步到2.6.11");
+assert.equal(manifest.version, "2.6.12", "发布版本必须为2.6.12");
+assert.match(contentSource, /__SYCM_EXPORT_CONTENT_READY__ === "2\.6\.12"/, "内容脚本重注入守卫必须同步到2.6.12");
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");
@@ -441,6 +441,9 @@ assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子�
 assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
 assert.match(contentSource, /const children = exportableCarouselPositions\(blockEntry\.positions, policy\);/, "页面子模块必须按当前口径合并对应触点并过滤非内容控件");
 assert.match(contentSource, /combineCarouselPositions\(entry\.positions, activeCarouselPolicy\)/, "每个页面大模块都必须按当前口径独立执行两遍轮播解析");
+assert.match(contentSource, /nextCarouselSortIndex/, "普通和二级轮播必须共用稳定的页面轮播顺序键");
+assert.match(contentSource, /\[\.\.\.groups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "一级轮播必须按页面内部编号升序排列");
+assert.match(contentSource, /\[\.\.\.innerGroups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "二级轮播必须按一级内的二级编号升序排列");
 assert.match(contentSource, /const sourcePositionIds = positionEntry\?\.combinedPositionIds\?\.length/, "模板稳定映射必须使用综合前的原始子模块和触点 ID");
 assert.match(contentSource, /normalizedRow\.legacyId = normalizedRow\.id/, "新版稳定ID必须保留旧模板ID兼容");
 assert.match(contentSource, /const stablePositionId = positionEntry\?\.hierarchy\?\.level1Group != null/, "轮播模板映射必须使用逻辑层级ID，不能受触点节点临时缺失影响");
