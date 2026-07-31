@@ -289,6 +289,19 @@ const ordinaryContentOnlyRows = exportableCarouselPositions([
 ], { mergeTouchpoints: false, standaloneTouchpoints: false });
 assert.equal(ordinaryContentOnlyRows.length, 1);
 assert.equal(ordinaryContentOnlyRows[0].position.clickUv.value, 7);
+const shuffledOrdinaryRows = exportableCarouselPositions([
+  carouselEntry("pop2", 3, 0),
+  carouselEntry("lhzlb2", 30, 1),
+  carouselEntry("pop1", 2, 2),
+  carouselEntry("lhzlb1", 20, 3),
+  carouselEntry("pop0", 1, 4),
+  carouselEntry("lhzlb0", 10, 5)
+]);
+assert.deepEqual(
+  Array.from(shuffledOrdinaryRows, (entry) => entry.itemName),
+  ["轮播内容-1", "轮播内容-2", "轮播内容-3"],
+  "普通轮播必须按页面轮播编号排列，不能按接口返回index倒序"
+);
 
 const nestedPolicyEntries = [
   carouselEntry("pop0", 100, 0),
@@ -313,6 +326,22 @@ assert.deepEqual(
   ["一级轮播触点-1", "二级轮播内容-1.1"]
 );
 assert.deepEqual(Array.from(nestedContentOnlyRows, (entry) => entry.position.clickUv.value), [100, 10]);
+const shuffledNestedSeparateRows = exportableCarouselPositions([
+  carouselEntry("pop1", 200, 0),
+  carouselEntry("twopop1pop1", 2, 1),
+  carouselEntry("lbtwo1lb1", 20, 2),
+  carouselEntry("pop0", 100, 6),
+  carouselEntry("twopop0pop1", 1, 7),
+  carouselEntry("lbtwo0lb1", 10, 8)
+], { mergeTouchpoints: false, standaloneTouchpoints: true });
+assert.deepEqual(
+  Array.from(shuffledNestedSeparateRows, (entry) => entry.itemName),
+  [
+    "一级轮播触点-1", "二级轮播触点-1.2", "二级轮播内容-1.2",
+    "一级轮播触点-2", "二级轮播触点-2.2", "二级轮播内容-2.2"
+  ],
+  "二级轮播必须先按一级编号、再按二级编号排列，且触点紧邻对应内容"
+);
 
 const orderedNestedRows = exportableCarouselPositions([
   carouselEntry("twopop2pop3", 1, 4),

@@ -318,6 +318,20 @@
       }
       standalone.push(entry);
     });
+    const carouselIndexes = [...groups.values()].flatMap((group) => [
+      group.topTouchpoint?.index,
+      ...group.descendants.map((item) => item.entry.index)
+    ]).filter(Number.isFinite);
+    const carouselAnchor = carouselIndexes.length ? Math.min(...carouselIndexes) : 0;
+    let carouselOrder = 0;
+    const nextCarouselSortIndex = () => carouselAnchor + (++carouselOrder / 10000);
+    const orderedCarouselEntry = (entry) => ({
+      ...entry,
+      hierarchy: {
+        ...(entry.hierarchy || {}),
+        sortIndex: nextCarouselSortIndex()
+      }
+    });
     const mergeEntries = (sourceEntries, baseEntry, itemName, hierarchy = {}) => {
       const records = sourceEntries.map((entry) => entry.position);
       const position = {};
@@ -351,10 +365,6 @@
     [...groups.entries()].sort((a, b) => a[0] - b[0]).forEach(([index, group]) => {
       const nestedDescendants = group.descendants.filter((item) => item.nested);
       if (nestedDescendants.length) {
-        const nestedGroupStartIndex = Math.min(
-          ...nestedDescendants.map((item) => item.entry.index),
-          group.topTouchpoint?.index ?? Number.MAX_SAFE_INTEGER
-        );
         if (group.topTouchpoint) {
           combined.push(mergeEntries(
             [group.topTouchpoint],
@@ -363,7 +373,7 @@
             {
               level1Group: index,
               level1TouchpointOnly: true,
-              sortIndex: nestedGroupStartIndex
+              sortIndex: nextCarouselSortIndex()
             }
           ));
         }
@@ -374,12 +384,13 @@
           if (item.role === "二级轮播触点") inner.touchpoints.push(item.entry);
           else inner.contents.push(item.entry);
         });
-        [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner], innerOrder) => {
+        [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner]) => {
           const baseEntry = inner.contents[0] || inner.touchpoints[0];
           if (!baseEntry) return;
-          const contentSortIndex = nestedGroupStartIndex + (innerOrder + 1) / 1000;
           if (!policy.mergeTouchpoints && policy.standaloneTouchpoints) {
-            inner.touchpoints.forEach((touchpoint, touchpointOrder) => {
+            inner.touchpoints
+              .sort((a, b) => a.index - b.index)
+              .forEach((touchpoint, touchpointOrder) => {
               const suffix = inner.touchpoints.length > 1 ? `-${touchpointOrder + 1}` : "";
               combined.push(mergeEntries(
                 [touchpoint],
@@ -389,7 +400,7 @@
                   level1Group: index,
                   level2Group: innerIndex,
                   level2TouchpointOnly: true,
-                  sortIndex: contentSortIndex - ((inner.touchpoints.length - touchpointOrder) / 100000)
+                  sortIndex: nextCarouselSortIndex()
                 }
               ));
             });
@@ -405,7 +416,7 @@
               {
                 level1Group: index,
                 level2Group: innerIndex,
-                sortIndex: contentSortIndex,
+                sortIndex: nextCarouselSortIndex(),
                 contentParts: inner.contents.length,
                 level2Touchpoints: policy.mergeTouchpoints ? inner.touchpoints.length : 0,
                 synthesizedFromTouchpoint: policy.mergeTouchpoints && inner.contents.length === 0
@@ -413,7 +424,10 @@
             ));
           }
         });
-        group.descendants.filter((item) => !item.nested).forEach(({ entry }) => combined.push(entry));
+        group.descendants
+          .filter((item) => !item.nested)
+          .sort((a, b) => a.entry.index - b.entry.index)
+          .forEach(({ entry }) => combined.push(orderedCarouselEntry(entry)));
         return;
       }
       if (group.topTouchpoint && !group.descendants.length) {
@@ -422,7 +436,8 @@
             level1Group: index,
             level1Touchpoints: 1,
             descendants: 0,
-            synthesizedFromTouchpoint: true
+            synthesizedFromTouchpoint: true,
+            sortIndex: nextCarouselSortIndex()
           }));
         } else if (policy.standaloneTouchpoints) {
           combined.push(mergeEntries(
@@ -432,14 +447,16 @@
             {
               level1Group: index,
               ordinaryTouchpointOnly: true,
-              sortIndex: group.topTouchpoint.index
+              sortIndex: nextCarouselSortIndex()
             }
           ));
         }
         return;
       }
       if (!group.topTouchpoint) {
-        group.descendants.forEach(({ entry }) => combined.push(entry));
+        group.descendants
+          .sort((a, b) => a.entry.index - b.entry.index)
+          .forEach(({ entry }) => combined.push(orderedCarouselEntry(entry)));
         return;
       }
       if (!policy.mergeTouchpoints && policy.standaloneTouchpoints) {
@@ -450,7 +467,7 @@
           {
             level1Group: index,
             ordinaryTouchpointOnly: true,
-            sortIndex: group.topTouchpoint.index
+            sortIndex: nextCarouselSortIndex()
           }
         ));
       }
@@ -464,7 +481,8 @@
           level1Touchpoints: policy.mergeTouchpoints ? 1 : 0,
           descendants: group.descendants.length,
           level2Touchpoints: group.descendants.filter((item) => item.role === "二级轮播触点").length,
-          level2Contents: group.descendants.filter((item) => item.role !== "二级轮播触点").length
+          level2Contents: group.descendants.filter((item) => item.role !== "二级轮播触点").length,
+          sortIndex: nextCarouselSortIndex()
       }));
     });
     return [...combined, ...standalone].sort((a, b) =>
