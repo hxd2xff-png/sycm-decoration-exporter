@@ -502,8 +502,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.15", "发布版本必须为2.6.15");
-assert.match(contentSource, /CONTENT_VERSION = "2\.6\.15"/, "内容脚本版本必须同步到2.6.15");
+assert.equal(manifest.version, "2.6.16", "发布版本必须为2.6.16");
+assert.match(contentSource, /CONTENT_VERSION = "2\.6\.16"/, "内容脚本版本必须同步到2.6.16");
 assert.match(contentSource, /previousContentInstance\?\.version[\s\S]*previousContentInstance\.alive/, "重注入守卫必须校验旧实例仍存活");
 assert.match(contentSource, /activeMetricKey[\s\S]*renderActiveDiagnosticMetric/, "动态模块稳定后必须按当前指标重绘");
 assert.match(
@@ -513,6 +513,11 @@ assert.match(
 );
 assert.match(contentSource, /ordinaryTouchpointOnly[\s\S]*ordinary-touchpoint/, "普通轮播触点必须使用独立稳定ID");
 assert.match(contentSource, /level2TouchpointOnly[\s\S]*level2-touchpoint/, "二级轮播触点必须使用独立稳定ID");
+assert.match(
+  contentSource,
+  /const standaloneTouchpoint[\s\S]*standaloneTouchpoint \? \[\] : \[previousStableId\]/,
+  "触点独立行不得继承与轮播内容相同的旧版位置别名"
+);
 assert.match(previewHtml, /shared\/template-matcher\.js[\s\S]*xlsx-export\.js[\s\S]*preview\.js/, "Excel预览必须先加载独立模板匹配器");
 assert.match(popupSource, /chrome\.scripting\.executeScript/, "旧标签页必须支持自动补注入");
 assert.match(popupSource, /ACTIVATE_PAGE_PREVIEW/, "采集后必须先开启页面预览");

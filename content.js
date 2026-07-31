@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_VERSION = "2.6.15";
+  const CONTENT_VERSION = "2.6.16";
   const previousContentInstance = globalThis.__SYCM_EXPORT_CONTENT_READY__;
   if (previousContentInstance?.version === CONTENT_VERSION && previousContentInstance.alive) return;
   const contentInstance = { version: CONTENT_VERSION, alive: true, port: null };
@@ -623,8 +623,15 @@
         const stableBlockId = blockEntry.wid || blockEntry.id;
         normalizedRow.legacyId = normalizedRow.id;
         const previousStableId = SycmDataModel.stableId([blockEntry.id, previousStablePositionId]);
+        const standaloneTouchpoint = Boolean(
+          positionEntry?.hierarchy?.ordinaryTouchpointOnly ||
+          positionEntry?.hierarchy?.level2TouchpointOnly
+        );
         normalizedRow.id = SycmDataModel.stableId([stableBlockId, stablePositionId]);
-        normalizedRow.mappingAliases = [...new Set([normalizedRow.legacyId, previousStableId])]
+        normalizedRow.mappingAliases = [...new Set([
+          normalizedRow.legacyId,
+          ...(standaloneTouchpoint ? [] : [previousStableId])
+        ])]
           .filter((id) => id && id !== normalizedRow.id);
         normalizedRow.sourceBlockId = blockEntry.id;
         normalizedRow.stableBlockId = stableBlockId;
