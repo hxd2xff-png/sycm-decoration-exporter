@@ -1,11 +1,57 @@
+importScripts("shared/page-context.js");
+
 const PREVIEW_PATH = "preview.html";
+const diagnosticRequests = new Map();
+const DIAGNOSTIC_TIMEOUT_MS = 15000;
+const diagnosticRequestKey = (requestUrl) => {
+  try {
+    const url = new URL(requestUrl);
+    url.searchParams.delete("_");
+    return url.href;
+  } catch {
+    return String(requestUrl || "");
+  }
+};
+const fetchDiagnostic = (requestUrl) => {
+  const key = diagnosticRequestKey(requestUrl);
+  if (diagnosticRequests.has(key)) return diagnosticRequests.get(key);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), DIAGNOSTIC_TIMEOUT_MS);
+  const request = fetch(requestUrl, {
+    credentials: "include",
+    cache: "no-store",
+    signal: controller.signal
+  })
+    .then((response) => response.json())
+    .then((json) => ({ ok: !json?.code, json, error: json?.message || "" }))
+    .catch((error) => ({
+      ok: false,
+      error: error?.name === "AbortError"
+        ? "取数请求超时，请确认网络或 VPN 状态后重试"
+        : String(error?.message || error)
+    }))
+    .finally(() => clearTimeout(timeout))
+    .finally(() => diagnosticRequests.delete(key));
+  diagnosticRequests.set(key, request);
+  return request;
+};
+const tabMatchesDiagnosticContext = (tab, expected) => new Promise((resolve) => {
+  if (!expected) {
+    resolve(true);
+    return;
+  }
+  chrome.tabs.sendMessage(tab.id, { type: "GET_DIAGNOSTIC_PAGE_CONTEXT" }, (result) => {
+    void chrome.runtime.lastError;
+    const pageContext = result?.pageContext || null;
+    resolve(pageContext
+      ? SycmPageContext.contextsMatch(pageContext, expected)
+      : SycmPageContext.matchesDiagnosticContext(tab.url, expected));
+  });
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "REFRESH_DIAGNOSTIC_DATA" && message.requestUrl) {
-    fetch(message.requestUrl, { credentials: "include", cache: "no-store" })
-      .then((response) => response.json())
-      .then((json) => sendResponse({ ok: !json?.code, json, error: json?.message || "" }))
-      .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+    fetchDiagnostic(message.requestUrl).then(sendResponse);
     return true;
   }
   if (message?.type === "OPEN_PREVIEW") {
@@ -22,15 +68,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "REFRESH_CURRENT_DIAGNOSTIC") {
-    chrome.tabs.query({ url: ["https://market.m.taobao.com/*"] }, (tabs) => {
-      const tab = [...tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+    chrome.tabs.query({ url: ["https://market.m.taobao.com/*"] }, async (tabs) => {
+      const matchResults = await Promise.all(tabs.map(async (tab) => ({
+        tab,
+        matches: await tabMatchesDiagnosticContext(tab, message.pageContext || null)
+      })));
+      const matchingTabs = matchResults.filter((entry) => entry.matches).map((entry) => entry.tab);
+      const tab = [...matchingTabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
       if (!tab?.id) {
-        sendResponse({ ok: false, error: "没有找到已打开的店铺预览窗口" });
+        sendResponse({ ok: false, error: message.pageContext
+          ? "没有找到与当前店铺、页面和日期完全匹配的预览窗口"
+          : "没有找到已打开的店铺预览窗口" });
         return;
       }
       chrome.tabs.sendMessage(tab.id, {
         type: "REFRESH_DIAGNOSTIC_SNAPSHOT",
-        carouselPolicy: message.carouselPolicy
+        carouselPolicy: message.carouselPolicy,
+        pageContext: message.pageContext || null
       }, (result) => {
         const error = chrome.runtime.lastError?.message;
         sendResponse(error ? { ok: false, error } : (result || { ok: false, error: "页面未返回数据" }));

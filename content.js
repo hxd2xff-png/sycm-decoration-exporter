@@ -1,15 +1,58 @@
 (() => {
-  const CONTENT_VERSION = "2.6.16";
+  const CONTENT_VERSION = "2.6.19";
+  const TOOLBAR_ID = "sycm-decoration-exporter-toolbar";
+  const SPACER_ID = "sycm-decoration-exporter-toolbar-spacer";
+  const ENTRY_BUTTON_ID = "sycm-decoration-exporter-entry";
+  const VISUAL_ROOT_ID = "sycm-decoration-exporter-visual-root";
   const previousContentInstance = globalThis.__SYCM_EXPORT_CONTENT_READY__;
-  if (previousContentInstance?.version === CONTENT_VERSION && previousContentInstance.alive) return;
-  const contentInstance = { version: CONTENT_VERSION, alive: true, port: null };
+  if (previousContentInstance?.version === CONTENT_VERSION) {
+    previousContentInstance.activate?.();
+    return;
+  }
+  previousContentInstance?.dispose?.();
+  const contentInstance = {
+    version: CONTENT_VERSION,
+    alive: true,
+    port: null,
+    entryButtonInitializing: false,
+    detailPreviewInitializing: false,
+    detailPreviewInitialized: false,
+    ownedTimers: new Set(),
+    ownedCleanups: new Set(),
+    addOwnedCleanup(cleanup) {
+      let active = true;
+      const ownedCleanup = () => {
+        if (!active) return;
+        active = false;
+        this.ownedCleanups.delete(ownedCleanup);
+        cleanup();
+      };
+      this.ownedCleanups.add(ownedCleanup);
+      return ownedCleanup;
+    },
+    dispose() {
+      this.ownedTimers.forEach((timer) => {
+        clearInterval(timer);
+        clearTimeout(timer);
+      });
+      this.ownedTimers.clear();
+      [...this.ownedCleanups].forEach((cleanup) => cleanup());
+      this.ownedCleanups.clear();
+      document.getElementById(TOOLBAR_ID)?.remove();
+      document.getElementById(SPACER_ID)?.remove();
+      document.querySelectorAll(".sycm-export-point,.sycm-export-block").forEach((node) => node.remove());
+      this.alive = false;
+    }
+  };
   globalThis.__SYCM_EXPORT_CONTENT_READY__ = contentInstance;
   const TARGET_RE = /sycm\.taobao\.com|market\.m\.taobao\.com|wangpu\.taobao\.com|siteadmin\.taobao\.com|siteadmin\.tmall\.com|isv-siteadmin\.taobao\.com/;
-  const buffer = [];
   let lastSnapshot = null;
   let visualPreview = null;
+  let visualPreviewCleanup = null;
   let sycmDiagnosticData = null;
+  let activeDiagnosticContext = null;
   let refreshDiagnosticSnapshot = null;
+  let lastPageStability = null;
   let activeCarouselPolicy = SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT);
   let activeMetricKey = "clickCnt";
 
@@ -107,11 +150,18 @@
     const itemName = node.getAttribute("data-title") || node.getAttribute("title") || `点击区域-${index + 1}`;
     return { itemName, description };
   };
-  const floorCandidateStatus = (floor, authoritativeContainers = []) => {
+  const floorCandidateStatus = (floor, authoritativeContainers = [], candidateSet = null) => {
     if (!floor?.isConnected) return { eligible: false, reason: "disconnected" };
     if (authoritativeContainers.length &&
       !authoritativeContainers.some((container) => container.contains(floor))) {
       return { eligible: false, reason: "outside-content-flow" };
+    }
+    if (candidateSet) {
+      let ancestor = floor.parentElement;
+      while (ancestor) {
+        if (candidateSet.has(ancestor)) return { eligible: false, reason: "nested-floor" };
+        ancestor = ancestor.parentElement;
+      }
     }
     return { eligible: true, reason: "" };
   };
@@ -120,13 +170,14 @@
     const excluded = [];
     const seenIds = new Set();
     const candidates = [...root.querySelectorAll("[id^='floorId-']")];
+    const candidateSet = new Set(candidates);
     const authoritativeContainers = [...root.querySelectorAll(".module-list-wrapper")]
       .filter((container) =>
         typeof container.contains === "function" &&
         candidates.some((floor) => container.contains(floor))
       );
     candidates.forEach((floor) => {
-      const status = floorCandidateStatus(floor, authoritativeContainers);
+      const status = floorCandidateStatus(floor, authoritativeContainers, candidateSet);
       if (!status.eligible) {
         excluded.push({ id: floor.id || "", reason: status.reason });
         return;
@@ -165,7 +216,6 @@
         id, prefix, position, index, blockId: block?.id || "", blockWid: block?.wid || "",
         matched: resolved.matched !== false, ...resolved
       };
-      if (block) block.positions.push(entry);
       return entry;
     }).filter(Boolean);
     const domFloorCandidates = collectEligibleDomFloors(document);
@@ -187,17 +237,93 @@
         missingApiData: true
       };
     });
+    const pageStructure = globalThis.SycmPageStructure?.scan(document) || [];
+    const reconciledPage = globalThis.SycmPageStructure?.reconcile({
+      pageModules: pageStructure,
+      apiBlocks: blocks,
+      apiPositions: positions
+    }) || { modules: [], unmatchedApiPositions: [], pageLogicalRows: 0 };
+    reconciledPage.modules.forEach((module) => {
+      const blockEntry = pageBlocks.find((entry) => String(entry.wid) === String(module.stableBlockId));
+      if (!blockEntry) return;
+      const pagePositions = module.nodes.map((node) => {
+        const target = node.targets?.[0] || null;
+        return {
+          id: node.positionId,
+          prefix: node.sourceBlockId || blockEntry.id,
+          position: node.position || null,
+          index: node.pageOrder,
+          blockId: blockEntry.id,
+          blockWid: blockEntry.wid,
+          matched: Boolean(node.position),
+          target,
+          targets: node.targets || [],
+          floorId: blockEntry.wid,
+          itemName: node.itemName,
+          description: node.itemName || node.positionId,
+          pageLogicalNode: true,
+          warningCode: node.warningCode,
+          warning: node.warning,
+          lastRect: node.lastRect || null
+        };
+      });
+      blockEntry.positions = pagePositions;
+    });
+    const visiblePositions = pageBlocks.flatMap((entry) => entry.positions)
+      .filter((entry) => entry.position && entry.blockId);
+    const unmatchedApiPositionIds = new Set(reconciledPage.unmatchedApiPositions);
     return {
       blocks: blockEntries,
       positions: positionEntries,
       pageBlocks,
       visibleBlocks: pageBlocks,
-      visiblePositions: positionEntries.filter((entry) => entry.matched && entry.blockId),
+      visiblePositions,
       unmatchedBlocks: blockEntries.filter((entry) => !entry.matched),
-      unmatchedPositions: positionEntries.filter((entry) => !entry.matched || !entry.blockId),
+      unmatchedPositions: positionEntries.filter((entry) =>
+        unmatchedApiPositionIds.has(entry.id) || !entry.blockId
+      ),
       domFloorCandidates: domFloors.length + domFloorCandidates.excluded.length,
       excludedDomFloors: domFloorCandidates.excluded,
-      domPositionCount: new Set([...document.querySelectorAll("[data-spmd]")].map((node) => node.getAttribute("data-spmd")).filter(Boolean)).size
+      domPositionCount: new Set([...document.querySelectorAll("[data-spmd]")].map((node) => node.getAttribute("data-spmd")).filter(Boolean)).size,
+      pageLogicalRows: reconciledPage.pageLogicalRows,
+      pageModules: reconciledPage.modules,
+      unmatchedApiPositionIds: reconciledPage.unmatchedApiPositions,
+      apiPositionCount: positions.length
+    };
+  };
+  const inferFloorIdFromPositionId = (positionId, hasFloor) => {
+    const parts = String(positionId || "").split("_");
+    if (parts.length < 3) return "";
+    const wid = parts.slice(0, 3).pop() || "";
+    return wid && hasFloor(wid) ? wid : "";
+  };
+  const transientPositionMemory = new Map();
+  const rememberPositionResolution = (
+    positionId,
+    current,
+    memory = transientPositionMemory,
+    isFloorAvailable = () => true
+  ) => {
+    let previous = memory.get(positionId) || null;
+    if (previous?.floorId && !isFloorAvailable(previous.floorId)) {
+      memory.delete(positionId);
+      previous = null;
+    }
+    if (current?.floorId) {
+      memory.set(positionId, {
+        floorId: current.floorId,
+        itemName: current.itemName || previous?.itemName || "",
+        description: current.description || previous?.description || ""
+      });
+    }
+    const remembered = memory.get(positionId) || null;
+    return {
+      ...current,
+      floorId: current?.floorId || remembered?.floorId || "",
+      itemName: current?.itemName || remembered?.itemName || "",
+      description: current?.description || remembered?.description || "",
+      target: current?.target || null,
+      targets: current?.targets || []
     };
   };
   const relativePlacement = (target, floor) => {
@@ -229,11 +355,16 @@
       let targets = [];
       try { targets = [...document.querySelectorAll(`[data-spmd="${CSS.escape(id)}"]`)]; } catch (_) {}
       const target = targets[0] || null;
-      const floor = target?.closest("[id^='floorId-']");
-      const floorId = floor?.id?.replace("floorId-", "") || "";
+      const inferredFloorId = inferFloorIdFromPositionId(id, (wid) =>
+        Boolean(document.querySelector(`#floorId-${CSS.escape(String(wid))}`))
+      );
+      const floor = target?.closest("[id^='floorId-']") ||
+        (inferredFloorId
+          ? document.querySelector(`#floorId-${CSS.escape(String(inferredFloorId))}`)
+          : null);
+      const floorId = floor?.id?.replace("floorId-", "") || inferredFloorId;
       const img = target?.querySelector("img");
-      return {
-        matched: Boolean(target),
+      const resolved = rememberPositionResolution(id, {
         target,
         targets,
         floorId,
@@ -241,7 +372,10 @@
         itemName: target?.getAttribute("data-gmname") || target?.getAttribute("data-title") || target?.getAttribute("title") || "",
         description: img?.alt || img?.title || target?.getAttribute("aria-label") ||
           target?.textContent?.replace(/\s+/g, " ").trim().slice(0, 80) || id
-      };
+      }, transientPositionMemory, (wid) =>
+        Boolean(document.querySelector(`#floorId-${CSS.escape(String(wid))}`))
+      );
+      return { ...resolved, matched: Boolean(target || resolved.floorId) };
     }
   };
   const CAROUSEL_COUNT_KEYS = [
@@ -249,6 +383,94 @@
     "lePayAmt", "pageGuideCartByrCnt", "pageGuideCartCnt",
     "guideItemDetailPv", "guideItemDetailUv"
   ];
+  const ASSOCIATED_METRIC_KEYS = [
+    ...CAROUSEL_COUNT_KEYS,
+    "clickRate", "lePayRate", "leOrderRate"
+  ];
+  const positionSuffix = (entry) => String(entry?.id || "").split("_").pop() || "";
+  const mediaContentName = (entry) => {
+    const suffix = positionSuffix(entry);
+    if (/^tcdiy\d*video$/i.test(suffix)) return "弹窗自定义视频";
+    if (/(?:video|shipin)/i.test(suffix) || entry?.target?.querySelector?.("video")) return "视频内容";
+    return "";
+  };
+  const isHotspotEntry = (entry) => {
+    const suffix = positionSuffix(entry);
+    if (/^(?:tcrq|rq\d*|hot(?:spot|area)?\d*|clickarea\d*|touchpoint\d*)$/i.test(suffix)) return true;
+    const tag = String(entry?.target?.tagName || "").toLowerCase();
+    const role = entry?.target?.getAttribute?.("role") || "";
+    return tag === "a" || tag === "button" || role === "link" || role === "button";
+  };
+  const entryHasMetrics = (entry) => ASSOCIATED_METRIC_KEYS.some((key) =>
+    metricValue(entry?.position, key, /Rate$/.test(key)) != null
+  );
+  const targetRect = (entry) => {
+    const raw = entry?.target?.getBoundingClientRect?.() || entry?.lastRect;
+    if (!raw) return null;
+    const left = Number(raw.left ?? raw.x);
+    const top = Number(raw.top ?? raw.y);
+    const width = Number(raw.width);
+    const height = Number(raw.height);
+    if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+    return { left, top, right: left + width, bottom: top + height, width, height };
+  };
+  const overlapRatio = (leftEntry, rightEntry) => {
+    const left = targetRect(leftEntry);
+    const right = targetRect(rightEntry);
+    if (!left || !right) return 0;
+    const width = Math.max(0, Math.min(left.right, right.right) - Math.max(left.left, right.left));
+    const height = Math.max(0, Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top));
+    const intersection = width * height;
+    return intersection / Math.min(left.width * left.height, right.width * right.height);
+  };
+  const associateMediaHotspots = (entries) => {
+    const source = [...(entries || [])];
+    const consumed = new Set();
+    const output = [];
+    source.forEach((media) => {
+      if (consumed.has(media) || !mediaContentName(media)) return;
+      const candidates = source
+        .filter((candidate) =>
+          candidate !== media &&
+          !consumed.has(candidate) &&
+          candidate.blockId === media.blockId &&
+          isHotspotEntry(candidate) &&
+          entryHasMetrics(candidate)
+        )
+        .map((candidate) => ({ candidate, overlap: overlapRatio(media, candidate) }))
+        .filter(({ overlap }) => overlap >= 0.72)
+        .sort((a, b) => b.overlap - a.overlap || a.candidate.index - b.candidate.index);
+      const hotspot = candidates[0]?.candidate;
+      if (!hotspot) return;
+      consumed.add(media);
+      consumed.add(hotspot);
+      const position = { ...(media.position || {}) };
+      ASSOCIATED_METRIC_KEYS.forEach((key) => {
+        if (metricValue(hotspot.position, key, /Rate$/.test(key)) != null) {
+          position[key] = hotspot.position[key];
+        }
+      });
+      output.push({
+        ...media,
+        index: Math.min(media.index, hotspot.index),
+        position,
+        matched: media.matched || hotspot.matched,
+        warningCode: hotspot.warningCode || "",
+        warning: hotspot.warning || "",
+        itemName: mediaContentName(media) || media.itemName,
+        combinedPositionIds: [media.id, hotspot.id],
+        sourceTargets: [
+          ...(media.targets?.length ? media.targets : [media.target]),
+          ...(hotspot.targets?.length ? hotspot.targets : [hotspot.target])
+        ].filter(Boolean),
+        hierarchy: { ...(media.hierarchy || {}), mediaHotspotAssociated: true }
+      });
+    });
+    source.forEach((entry) => {
+      if (!consumed.has(entry)) output.push(entry);
+    });
+    return output.sort((a, b) => a.index - b.index);
+  };
   const combineCarouselPositions = (entries, requestedPolicy = SycmCarouselPolicy.DEFAULT) => {
     const policy = SycmCarouselPolicy.effective(requestedPolicy);
     const groups = new Map();
@@ -375,8 +597,14 @@
       }
       const clickUv = metricValue(position, "clickUv");
       const payUsers = metricValue(position, "lePayBuyerCnt");
-      if (clickUv != null && clickUv > 0 && payUsers != null) {
-        position.lePayRate = { value: payUsers / clickUv };
+      const derivedPayRate = SycmDataModel.deriveConversion(payUsers, clickUv);
+      if (derivedPayRate != null) {
+        position.lePayRate = { value: derivedPayRate };
+      } else {
+        const explicitPayRate = metricValue(baseEntry?.position, "lePayRate", true) ??
+          sourceEntries.map((entry) => metricValue(entry.position, "lePayRate", true))
+            .find((value) => value != null);
+        if (explicitPayRate != null) position.lePayRate = { value: explicitPayRate };
       }
       return {
         ...baseEntry,
@@ -522,19 +750,84 @@
     );
   };
   const exportableCarouselPositions = (entries, policy = SycmCarouselPolicy.DEFAULT) =>
-    combineCarouselPositions(entries, policy).filter((entry) => {
+    combineCarouselPositions(associateMediaHotspots(entries), policy).filter((entry) => {
     if (entry.combinedPositionIds?.length) return true;
     const suffix = entry.id.split("_").pop() || "";
     if (/^(pop\d+|twopop\d+pop\d+)$/.test(suffix)) return false;
     if (/^close$/i.test(suffix)) return false;
     return true;
     });
+  const inferMissingPositionZeros = (
+    entries = [],
+    block = null,
+    { hasUnmatchedApiPositions = false } = {}
+  ) => {
+    if (hasUnmatchedApiPositions || !entries.length) return entries;
+    const nextEntries = entries.map((entry) => ({
+      ...entry,
+      position: entry.position ? { ...entry.position } : null,
+      inferredZeroMetrics: [...(entry.inferredZeroMetrics || [])]
+    }));
+    let inferredAny = false;
+    const inferMetricZero = (metricKey, moduleMetricKey, rateKey = "") => {
+      const moduleValue = metricValue(block, moduleMetricKey);
+      if (moduleValue == null) return false;
+      const missing = nextEntries.filter((entry) => metricValue(entry.position, metricKey) == null);
+      if (!missing.length || missing.some((entry) => entry.warningCode !== "missing-api-data")) return false;
+      const missingSet = new Set(missing);
+      const known = nextEntries.filter((entry) => !missingSet.has(entry));
+      if (known.some((entry) => metricValue(entry.position, metricKey) == null)) return false;
+      const knownTotal = known.reduce(
+        (sum, entry) => sum + metricValue(entry.position, metricKey),
+        0
+      );
+      if (knownTotal !== moduleValue) return false;
+      missing.forEach((entry) => {
+        entry.position = { ...(entry.position || {}) };
+        entry.position[metricKey] = { value: 0 };
+        if (rateKey) entry.position[rateKey] = { value: 0 };
+        if (!entry.inferredZeroMetrics.includes(metricKey)) entry.inferredZeroMetrics.push(metricKey);
+      });
+      inferredAny = true;
+      return true;
+    };
+    inferMetricZero("clickUv", "clickUv", "clickRate");
+    inferMetricZero("lePayBuyerCnt", "lePayBuyerCnt");
+    if (!inferredAny) return entries;
+    return nextEntries.map((entry) => {
+      const clickUsers = metricValue(entry.position, "clickUv");
+      const payUsers = metricValue(entry.position, "lePayBuyerCnt");
+      if (metricValue(entry.position, "lePayRate", true) == null) {
+        const derivedPayRate = SycmDataModel.deriveConversion(payUsers, clickUsers);
+        if (derivedPayRate != null) {
+          entry.position = { ...(entry.position || {}), lePayRate: { value: derivedPayRate } };
+        }
+      }
+      const resolved = ["clickUv", "lePayBuyerCnt", "clickRate", "lePayRate"]
+        .every((key) => metricValue(entry.position, key, key.endsWith("Rate")) != null);
+      if (resolved && entry.warningCode === "missing-api-data") {
+        entry.warningCode = "";
+        entry.warning = "";
+      }
+      if (entry.inferredZeroMetrics.length) {
+        entry.inferredZero = true;
+        entry.inferenceReason = `已返回子项合计与模块总数一致，推断 ${entry.inferredZeroMetrics.join("、")} 为零`;
+      }
+      return entry;
+    });
+  };
+  const currentDiagnosticPageContext = (...sources) =>
+    SycmPageContext.mergeDiagnosticContexts(...sources, location.href);
   if (globalThis.__SYCM_TEST_MODE__ && typeof chrome === "undefined") {
     globalThis.__SYCM_CAROUSEL_TEST__ = {
       combineCarouselPositions,
       exportableCarouselPositions,
+      inferMissingPositionZeros,
       floorCandidateStatus,
-      collectEligibleDomFloors
+      collectEligibleDomFloors,
+      associateMediaHotspots,
+      rememberPositionResolution,
+      inferFloorIdFromPositionId
     };
     return;
   }
@@ -557,7 +850,14 @@
     const rows = [];
     registry.visibleBlocks.forEach((blockEntry) => {
       const { block, index: blockIndex, structureName } = blockEntry;
-      const children = exportableCarouselPositions(blockEntry.positions, policy);
+      const hasUnmatchedApiPositions = (registry.unmatchedApiPositionIds || []).some((id) =>
+        id === blockEntry.id || id.startsWith(`${blockEntry.id}_`)
+      );
+      const children = inferMissingPositionZeros(
+        exportableCarouselPositions(blockEntry.positions, policy),
+        block,
+        { hasUnmatchedApiPositions }
+      );
       const sourceRows = children.length ? children : [null];
       sourceRows.forEach((positionEntry, positionIndex) => {
         const position = positionEntry?.position || null;
@@ -579,8 +879,10 @@
         })();
         const normalizedRow = SycmDataModel.normalizeRow({
           structureName,
-          itemName: recordText(position, ["name", "title", "positionName", "itemName"]) ||
-            positionEntry?.itemName || semanticName,
+          itemName: positionEntry?.hierarchy?.mediaHotspotAssociated
+            ? (positionEntry.itemName || semanticName)
+            : (recordText(position, ["name", "title", "positionName", "itemName"]) ||
+              positionEntry?.itemName || semanticName),
           description: "",
           itemClickUsers: metricValue(position, "clickUv"),
           itemPayUsers: metricValue(position, "lePayBuyerCnt"),
@@ -590,11 +892,16 @@
           modulePayUsers: metricValue(block, "lePayBuyerCnt"),
           moduleClickRate: metricValue(block, "clickRate", true),
           moduleConversionRate: metricValue(block, "lePayRate", true),
+          moduleGuidePayAmount: metricValue(block, "lePayAmt"),
           uv
         }, { source: "sycm-diagnostic", index: `${blockIndex}-${positionIndex}` });
-        if (blockEntry.missingApiData) {
+        if (blockEntry.missingApiData || positionEntry?.warningCode === "missing-api-data") {
           normalizedRow.warningCode = "missing-api-data";
-          normalizedRow.warning = "页面存在，当前统计日期接口无数据";
+          normalizedRow.warning = positionEntry?.warning || "页面存在，当前统计日期接口无数据";
+        }
+        if (positionEntry?.inferredZero) {
+          normalizedRow.inferredZero = true;
+          normalizedRow.inferenceReason = positionEntry.inferenceReason;
         }
         const sourcePositionIds = positionEntry?.combinedPositionIds?.length
           ? [...positionEntry.combinedPositionIds].sort()
@@ -667,12 +974,15 @@
     }, new Map());
     const audit = {
       rawBlocks: registry.blocks.length,
-      rawPositions: registry.positions.length,
+      rawPositions: registry.apiPositionCount ?? registry.positions.length,
       matchedBlocks: registry.visibleBlocks.length,
       apiMatchedBlocks: registry.visibleBlocks.filter((entry) => !entry.missingApiData).length,
       missingApiBlocks: registry.visibleBlocks.filter((entry) => entry.missingApiData).map((entry) => entry.wid),
       matchedPositions: registry.visiblePositions.length,
       domPositionCount: registry.domPositionCount,
+      pageLogicalRows: registry.pageLogicalRows ?? registry.domPositionCount,
+      unmatchedApiPositionIds: registry.unmatchedApiPositionIds || [],
+      inferredZeroRows: rows.filter((row) => row.inferredZero).length,
       rawIncludedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + entry.positions.length, 0),
       includedPositions: registry.visibleBlocks.reduce(
         (sum, entry) => sum + exportableCarouselPositions(entry.positions, policy).length,
@@ -692,7 +1002,15 @@
       excelRows: rows.length,
       duplicateStableRowIds: [...rowIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id)
     };
-    const snapshot = { ...metadata(), rows, networkRecords: 1, diagnosticRaw: response, audit };
+    audit.pageStructureComplete = lastPageStability?.complete !== false;
+    audit.unstableModuleIds = lastPageStability?.unstableModuleIds || [];
+    const snapshot = {
+      ...metadata(),
+      pageContext: activeDiagnosticContext || currentDiagnosticPageContext(),
+      rows,
+      networkRecords: 1,
+      audit
+    };
     lastSnapshot = snapshot;
     chrome.storage.local.set({ sycmExportSnapshot: snapshot });
     return snapshot;
@@ -733,12 +1051,12 @@
       const json = await response.json();
       if (json?.code) throw new Error(json.message || `接口返回错误 ${json.code}`);
       popup.name = JSON.stringify(json);
+      const pageContext = currentDiagnosticPageContext(location.href, requestUrl);
       chrome.storage.local.set({
         sycmDiagnosticRaw: json,
         sycmDiagnosticContext: {
           requestUrl,
-          pageId: queryValue(location.href, "pageId"),
-          pageType: queryValue(location.href, "pageType"),
+          ...pageContext,
           capturedAt: new Date().toISOString()
         }
       });
@@ -750,21 +1068,29 @@
   };
   const ensureSycmEntryButton = () => {
     if (location.hostname !== "sycm.taobao.com") return;
+    if (contentInstance.entryButtonInitializing || document.getElementById(ENTRY_BUTTON_ID)) return;
+    contentInstance.entryButtonInitializing = true;
     let attempts = 0;
     const timer = setInterval(() => {
-      attempts++;
-      if (document.querySelector("#gm-sycm-btn-more-export")) {
+      const stopTimer = () => {
         clearInterval(timer);
+        contentInstance.ownedTimers.delete(timer);
+        contentInstance.entryButtonInitializing = false;
+      };
+      attempts++;
+      if (document.getElementById(ENTRY_BUTTON_ID)) {
+        stopTimer();
         return;
       }
       const ready = document.querySelector(".page-detail-content-wrapper") || document.querySelector("#flow-page-iframe");
       if (ready) {
         const button = document.createElement("button");
-        button.id = "gm-sycm-btn-more-export";
+        button.id = ENTRY_BUTTON_ID;
         button.type = "button";
         button.innerHTML = "<span>使用<br>插件<br>查看<br>数据</span>";
+        const originalEntry = document.getElementById("gm-sycm-btn-more-export");
         Object.assign(button.style, {
-          position: "fixed", zIndex: "2147483647", top: "12px", left: "0",
+          position: "fixed", zIndex: "2147483647", top: "12px", left: originalEntry ? "52px" : "0",
           width: "48px", height: "108px", border: "2px solid #ff3b30", borderRadius: "8px",
           background: "#0c65fd", color: "#fff", cursor: "pointer", fontSize: "14px",
           fontWeight: "700", lineHeight: "22px", boxShadow: "0 2px 8px #0004"
@@ -776,9 +1102,10 @@
           finally { button.disabled = false; }
         });
         document.documentElement.append(button);
-        clearInterval(timer);
-      } else if (attempts > 120) clearInterval(timer);
+        stopTimer();
+      } else if (attempts > 120) stopTimer();
     }, 500);
+    contentInstance.ownedTimers.add(timer);
   };
   const previewMetricText = (record, key) => {
     const value = metricValue(record, key, ["clickRate", "leOrderRate", "lePayRate"].includes(key));
@@ -796,7 +1123,7 @@
     const data = response?.data || {};
     const registry = buildDiagnosticRegistry(response, domRegistryResolver);
     registry.visibleBlocks
-      .flatMap((entry) => combineCarouselPositions(entry.positions, activeCarouselPolicy))
+      .flatMap((entry) => exportableCarouselPositions(entry.positions, activeCarouselPolicy))
       .forEach((entry) => {
       const position = entry.position;
       const target = entry.target;
@@ -807,7 +1134,9 @@
       if (getComputedStyle(target).position === "static") target.style.position = "relative";
       const badge = document.createElement("div");
       badge.className = "sycm-export-point";
-      badge.textContent = previewMetricText(position, key) || "0";
+      const metricText = previewMetricText(position, key);
+      badge.textContent = metricText || "暂无数据";
+      badge.classList.toggle("sycm-export-point-missing", !metricText);
       if (entry.combinedPositionIds) badge.title = `已合并：${entry.combinedPositionIds.join(" + ")}`;
       Object.assign(badge.style, {
         position: "absolute", top: "0", left: "0", padding: "4px 8px", fontSize: "12px",
@@ -860,6 +1189,9 @@
     renderDiagnosticMetric(response, activeMetricKey);
   const initSycmDetailPreview = async () => {
     if (location.hostname !== "market.m.taobao.com") return;
+    if (contentInstance.detailPreviewInitialized || contentInstance.detailPreviewInitializing ||
+        document.getElementById(TOOLBAR_ID)) return;
+    contentInstance.detailPreviewInitializing = true;
     let response = null;
     try {
       let raw = window.name || "";
@@ -867,48 +1199,92 @@
       response = JSON.parse(raw);
     } catch (_) {}
     const stored = await chrome.storage.local.get(["sycmDiagnosticRaw", "sycmDiagnosticContext"]);
-    const currentPageId = queryValue(location.href, "pageId");
-    if (!response?.data?.blockData && stored.sycmDiagnosticContext?.pageId === currentPageId) {
+    const currentPageContext = currentDiagnosticPageContext();
+    const storedContextMatches = Boolean(currentPageContext.pageId) && SycmPageContext.contextsMatch(
+      stored.sycmDiagnosticContext,
+      currentPageContext
+    );
+    if (!response?.data?.blockData && storedContextMatches) {
       response = stored.sycmDiagnosticRaw;
     }
-    if (!response?.data?.blockData) return;
+    if (!response?.data?.blockData) {
+      contentInstance.detailPreviewInitializing = false;
+      return;
+    }
+    activeDiagnosticContext = storedContextMatches
+      ? currentDiagnosticPageContext(stored.sycmDiagnosticContext)
+      : currentPageContext;
     sycmDiagnosticData = response;
+    let waitAttempts = 0;
     const wait = setInterval(() => {
+      waitAttempts++;
+      if (document.getElementById(TOOLBAR_ID)) {
+        clearInterval(wait);
+        contentInstance.ownedTimers.delete(wait);
+        contentInstance.detailPreviewInitialized = true;
+        contentInstance.detailPreviewInitializing = false;
+        return;
+      }
+      if (waitAttempts > 120) {
+        clearInterval(wait);
+        contentInstance.ownedTimers.delete(wait);
+        contentInstance.detailPreviewInitializing = false;
+        return;
+      }
       if (!document.querySelector(".module-list-wrapper")) return;
       clearInterval(wait);
+      contentInstance.ownedTimers.delete(wait);
+      contentInstance.detailPreviewInitialized = true;
+      contentInstance.detailPreviewInitializing = false;
       let snapshot = null;
-      let lastSpmdCount = -1;
-      let stableTicks = 0;
       const refreshSnapshot = (requestedPolicy = activeCarouselPolicy) => {
         activeCarouselPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
         const registry = buildDiagnosticRegistry(response, domRegistryResolver);
         snapshot = saveDiagnosticSnapshot(response, registry, activeCarouselPolicy);
         return snapshot;
       };
-      const refreshFromCurrentPage = async (requestedPolicy = activeCarouselPolicy) => {
-        activeCarouselPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
-        const context = (await chrome.storage.local.get("sycmDiagnosticContext")).sycmDiagnosticContext;
-        if (context?.pageId === queryValue(location.href, "pageId") && context?.requestUrl) {
-          const currentRequestUrl = new URL(context.requestUrl);
-          currentRequestUrl.searchParams.set("_", String(Date.now()));
-          const result = await chrome.runtime.sendMessage({
-            type: "REFRESH_DIAGNOSTIC_DATA",
-            requestUrl: currentRequestUrl.href
-          });
-          if (result?.ok && result.json?.data?.blockData) {
-            response = result.json;
-            sycmDiagnosticData = response;
-            await chrome.storage.local.set({
-              sycmDiagnosticRaw: response,
-              sycmDiagnosticContext: { ...context, capturedAt: new Date().toISOString() }
+      let initialPageLoad = Promise.resolve(null);
+      let refreshQueue = Promise.resolve();
+      const refreshFromCurrentPage = (requestedPolicy = activeCarouselPolicy) => {
+        const normalizedPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
+        const queuedRefresh = refreshQueue.then(async () => {
+          activeCarouselPolicy = normalizedPolicy;
+          await initialPageLoad;
+          if (globalThis.SycmPageStructure?.waitForStablePage) {
+            lastPageStability = await globalThis.SycmPageStructure.waitForStablePage({
+              root: document,
+              sampleMs: 250,
+              stableSamples: 3,
+              timeoutMs: 12000,
+              traverse: false
             });
           }
-        }
-        return refreshSnapshot(activeCarouselPolicy);
+          const context = (await chrome.storage.local.get("sycmDiagnosticContext")).sycmDiagnosticContext;
+          if (context?.requestUrl && SycmPageContext.contextsMatch(context, currentDiagnosticPageContext())) {
+            const currentRequestUrl = new URL(context.requestUrl);
+            currentRequestUrl.searchParams.set("_", String(Date.now()));
+            const result = await chrome.runtime.sendMessage({
+              type: "REFRESH_DIAGNOSTIC_DATA",
+              requestUrl: currentRequestUrl.href
+            });
+            if (result?.ok && result.json?.data?.blockData) {
+              response = result.json;
+              sycmDiagnosticData = response;
+              await chrome.storage.local.set({
+                sycmDiagnosticRaw: response,
+                sycmDiagnosticContext: { ...context, capturedAt: new Date().toISOString() }
+              });
+              activeDiagnosticContext = currentDiagnosticPageContext(context);
+            }
+          }
+          return refreshSnapshot(activeCarouselPolicy);
+        });
+        refreshQueue = queuedRefresh.catch(() => {});
+        return queuedRefresh;
       };
       refreshDiagnosticSnapshot = refreshFromCurrentPage;
       const bar = document.createElement("div");
-      bar.id = "sycm-export-original-toolbar";
+      bar.id = TOOLBAR_ID;
       bar.innerHTML = `
         <button data-key="auto">暂停自动轮播</button>
         <button data-key="clickRate">点击率</button>
@@ -928,8 +1304,10 @@
         <button data-action="diagnostic">诊断清单</button>
         <button data-action="table">表格预览</button>
         <button data-action="excel">填写文案并导出</button>`;
+      const originalToolbar = document.getElementById("sycm-export-original-toolbar");
+      const originalToolbarBottom = originalToolbar?.getBoundingClientRect?.().bottom || 0;
       Object.assign(bar.style, {
-        position: "fixed", top: "0", left: "0", right: "0", zIndex: "2147483646",
+        position: "fixed", top: `${Math.max(0, originalToolbarBottom)}px`, left: "0", right: "0", zIndex: "2147483646",
         display: "flex", gap: "5px", flexWrap: "wrap", padding: "6px",
         background: "linear-gradient(90deg,#7f1d1d,#ef4444,#0866ff)", font: "12px sans-serif"
       });
@@ -941,7 +1319,7 @@
       Object.assign(auditNode.style, { color: "#fff", padding: "6px 7px", background: "#0005", borderRadius: "5px" });
       document.documentElement.append(bar);
       const spacer = document.createElement("div");
-      spacer.id = "sycm-export-toolbar-spacer";
+      spacer.id = SPACER_ID;
       const toolbarHeight = Math.max(70, bar.getBoundingClientRect().height);
       spacer.style.height = `${toolbarHeight}px`;
       spacer.style.width = "100%";
@@ -960,25 +1338,29 @@
           : "";
         auditNode.textContent = `大模块 ${snapshot.audit.matchedBlocks}（接口有数据 ${snapshot.audit.apiMatchedBlocks}${excludedFloorText}） · 子模块 ${snapshot.audit.includedPositions}（页面唯一节点 ${snapshot.audit.domPositionCount}，接口定位 ${snapshot.audit.matchedPositions}） · Excel ${snapshot.audit.excelRows} 行`;
       };
-      const stabilizationTimer = setInterval(() => {
-        const currentCount = document.querySelectorAll("[data-spmd]").length;
-        if (currentCount === lastSpmdCount) stableTicks++;
-        else stableTicks = 0;
-        lastSpmdCount = currentCount;
-        if (stableTicks >= 3 || stableTicks === 0) {
+      refreshSnapshot();
+      updateAudit();
+      if (globalThis.SycmPageStructure?.waitForStablePage) {
+        initialPageLoad = globalThis.SycmPageStructure.waitForStablePage({
+          root: document,
+          sampleMs: 250,
+          stableSamples: 3,
+          timeoutMs: 12000,
+          traverse: true
+        }).then((result) => {
+          lastPageStability = result;
           refreshSnapshot();
           updateAudit();
           renderActiveDiagnosticMetric(response);
-        }
-        if (stableTicks >= 6) clearInterval(stabilizationTimer);
-      }, 500);
-      refreshSnapshot();
-      updateAudit();
+          return result;
+        }).catch(() => null);
+      }
       bar.addEventListener("click", async (event) => {
         const button = event.target.closest("button");
         if (!button) return;
         if (button.dataset.key === "auto") {
-          for (let i = 1; i < 1000; i++) { clearInterval(i); clearTimeout(i); }
+          button.disabled = true;
+          button.textContent = "自动轮播由页面控制";
           return;
         }
         if (button.dataset.key) {
@@ -1039,15 +1421,21 @@
       });
       renderActiveDiagnosticMetric(response);
     }, 300);
+    contentInstance.ownedTimers.add(wait);
+  };
+  contentInstance.activate = () => {
+    ensureSycmEntryButton();
+    initSycmDetailPreview();
   };
   const collect = () => {
-    const networkRows = buffer.flatMap((entry) => SycmDataModel.extractRows(entry.payload, entry.url));
-    const rows = SycmDataModel.dedupe([...networkRows, ...domFallback()]);
-    lastSnapshot = { ...metadata(), rows, networkRecords: buffer.length };
+    const rows = SycmDataModel.dedupe(domFallback());
+    lastSnapshot = { ...metadata(), rows, networkRecords: 0 };
     return lastSnapshot;
   };
 
   const removeVisualPreview = () => {
+    visualPreviewCleanup?.();
+    visualPreviewCleanup = null;
     visualPreview?.remove();
     visualPreview = null;
     document.documentElement.classList.remove("sycm-export-preview-active");
@@ -1060,7 +1448,7 @@
     ];
     const raw = [...new Set(selectors.flatMap((selector) => [...document.querySelectorAll(selector)]))];
     return raw.filter((node) => {
-      if (node.closest("#sycm-export-visual-root")) return false;
+      if (node.closest(`#${VISUAL_ROOT_ID}`)) return false;
       const rect = node.getBoundingClientRect();
       if (rect.width < 48 || rect.height < 28 || rect.width > innerWidth * 1.2) return false;
       if (rect.bottom < 0 || rect.top > document.documentElement.scrollHeight) return false;
@@ -1081,7 +1469,7 @@
   const activateVisualPreview = (snapshot) => {
     removeVisualPreview();
     const root = document.createElement("div");
-    root.id = "sycm-export-visual-root";
+    root.id = VISUAL_ROOT_ID;
     const shadow = root.attachShadow({ mode: "open" });
     shadow.innerHTML = `
       <style>
@@ -1149,25 +1537,32 @@
     shadow.querySelector(".captured").textContent = `接口 ${snapshot.networkRecords || 0} 条`;
     addEventListener("scroll", position, { passive: true });
     addEventListener("resize", position, { passive: true });
-    root.addEventListener("remove", () => {
+    visualPreviewCleanup = contentInstance.addOwnedCleanup(() => {
       removeEventListener("scroll", position);
       removeEventListener("resize", position);
-    }, { once: true });
+    });
     position();
     sync();
     visualPreview = root;
     return { boxes: boxes.length };
   };
 
-  window.addEventListener("message", (event) => {
-    if (event.source !== window || event.origin !== location.origin) return;
-    if (event.data?.source !== "SYCM_DECORATION_EXPORTER" || event.data?.type !== "NETWORK_DATA") return;
-    buffer.push(event.data);
-    if (buffer.length > 80) buffer.shift();
-  });
-
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "GET_DIAGNOSTIC_PAGE_CONTEXT") {
+      sendResponse({
+        ok: true,
+        pageContext: activeDiagnosticContext || currentDiagnosticPageContext()
+      });
+      return;
+    }
     if (message?.type === "REFRESH_DIAGNOSTIC_SNAPSHOT") {
+      if (message.pageContext && !SycmPageContext.contextsMatch(
+        activeDiagnosticContext || currentDiagnosticPageContext(),
+        message.pageContext
+      )) {
+        sendResponse({ ok: false, error: "当前预览窗口与请求的店铺、页面或日期上下文不一致" });
+        return;
+      }
       if (!refreshDiagnosticSnapshot) {
         sendResponse({ ok: false, error: "当前店铺预览尚未完成初始化" });
         return;
@@ -1179,7 +1574,9 @@
           sendResponse({
             ok: true,
             rowCount: snapshot?.rows?.length || 0,
-            carouselPolicy: snapshot?.audit?.carouselPolicy || policy
+            carouselPolicy: snapshot?.audit?.carouselPolicy || policy,
+            pageStructureComplete: snapshot?.audit?.pageStructureComplete !== false,
+            unstableModuleIds: snapshot?.audit?.unstableModuleIds || []
           });
         })
         .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
@@ -1192,7 +1589,7 @@
       }
       if (message.type === "ACTIVATE_PAGE_PREVIEW" && location.hostname === "sycm.taobao.com") {
         ensureSycmEntryButton();
-        sendResponse({ ok: true, mode: "sycm-entry", rowCount: 0, networkRecords: buffer.length, pageRegions: 0 });
+        sendResponse({ ok: true, mode: "sycm-entry", rowCount: 0, networkRecords: 0, pageRegions: 0 });
         return;
       }
       if (message.type === "ACTIVATE_PAGE_PREVIEW" && location.hostname === "market.m.taobao.com") {
@@ -1215,6 +1612,5 @@
     }
     if (message?.type === "GET_LAST_SNAPSHOT") sendResponse({ ok: true, snapshot: lastSnapshot });
   });
-  ensureSycmEntryButton();
-  initSycmDetailPreview();
+  contentInstance.activate();
 })();

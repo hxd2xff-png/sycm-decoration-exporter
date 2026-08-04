@@ -1,12 +1,12 @@
 (() => {
   const HEADERS = [
     "店铺结构", "模块内容", "内容描述", "点击人数", "支付人数", "点击率",
-    "引导支付转化率", "模块点击人数", "模块支付人数", "模块点击率", "模块转化率", "UV"
+    "引导支付转化率", "模块点击人数", "模块支付人数", "模块点击率", "模块转化率", "引导支付金额", "UV"
   ];
   const KEYS = [
     "structureName", "itemName", "description", "itemClickUsers", "itemPayUsers",
     "itemClickRate", "itemPayConversionRate", "moduleClickUsers", "modulePayUsers",
-    "moduleClickRate", "moduleConversionRate", "uv"
+    "moduleClickRate", "moduleConversionRate", "moduleGuidePayAmount", "uv"
   ];
   const COUNT_KEYS = new Set(["itemClickUsers", "itemPayUsers", "moduleClickUsers", "modulePayUsers", "uv"]);
   const RATE_KEYS = new Set(["itemClickRate", "itemPayConversionRate", "moduleClickRate", "moduleConversionRate"]);
@@ -23,6 +23,7 @@
     modulePayUsers: ["modulePayUsers", "modulePayUv", "blockPayUsers", "模块支付人数"],
     moduleClickRate: ["moduleClickRate", "blockClickRate", "模块点击率"],
     moduleConversionRate: ["moduleConversionRate", "blockConversionRate", "模块转化率"],
+    moduleGuidePayAmount: ["moduleGuidePayAmount", "moduleLePayAmt", "blockLePayAmt", "lePayAmt", "引导支付金额"],
     uv: ["uv", "UV", "shopUv", "shopUV", "visitorCount", "访客数", "店铺访客数"]
   };
 
@@ -44,6 +45,12 @@
         return obj[alias];
       }
     }
+    return null;
+  };
+  const deriveConversion = (payUsers, clickUsers) => {
+    if (payUsers == null || clickUsers == null) return null;
+    if (clickUsers > 0) return payUsers / clickUsers;
+    if (clickUsers === 0 && payUsers === 0) return 0;
     return null;
   };
   const stableId = (parts) => {
@@ -70,12 +77,12 @@
     };
     for (const key of KEYS.slice(3)) row[key] = number(first(obj, key), RATE_KEYS.has(key));
     if (row.itemClickRate == null && row.itemClickUsers != null && row.uv) row.itemClickRate = row.itemClickUsers / row.uv;
-    if (row.itemPayConversionRate == null && row.itemPayUsers != null && row.itemClickUsers) {
-      row.itemPayConversionRate = row.itemPayUsers / row.itemClickUsers;
+    if (row.itemPayConversionRate == null) {
+      row.itemPayConversionRate = deriveConversion(row.itemPayUsers, row.itemClickUsers);
     }
     if (row.moduleClickRate == null && row.moduleClickUsers != null && row.uv) row.moduleClickRate = row.moduleClickUsers / row.uv;
-    if (row.moduleConversionRate == null && row.modulePayUsers != null && row.moduleClickUsers) {
-      row.moduleConversionRate = row.modulePayUsers / row.moduleClickUsers;
+    if (row.moduleConversionRate == null) {
+      row.moduleConversionRate = deriveConversion(row.modulePayUsers, row.moduleClickUsers);
     }
     if (!structureName || !itemName) row.warning = "模块层级名称不完整，请在导出前确认文案";
     return row;
@@ -149,6 +156,7 @@
   });
 
   globalThis.SycmDataModel = {
-    HEADERS, KEYS, COUNT_KEYS, RATE_KEYS, normalizeRow, extractRows, dedupe, validateRows, toFixedRow, stableId
+    HEADERS, KEYS, COUNT_KEYS, RATE_KEYS, normalizeRow, extractRows, dedupe, validateRows, toFixedRow, stableId,
+    deriveConversion
   };
 })();

@@ -92,8 +92,20 @@ vm.createContext(carouselContext);
 vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), carouselContext);
 const {
   exportableCarouselPositions,
-  collectEligibleDomFloors
+  collectEligibleDomFloors,
+  associateMediaHotspots,
+  rememberPositionResolution,
+  inferFloorIdFromPositionId
 } = carouselContext.__SYCM_CAROUSEL_TEST__;
+const structureContext = {
+  console,
+  globalThis: null,
+  URL,
+  location: { href: "https://market.m.taobao.com/preview?pageId=test-page" }
+};
+structureContext.globalThis = structureContext;
+vm.createContext(structureContext);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/page-structure.js"), "utf8"), structureContext);
 const floorFixture = (id, options = {}) => {
   const ownerDocument = {
     defaultView: {
@@ -147,6 +159,73 @@ const floorCollection = collectEligibleDomFloors({
 });
 assert.equal(floorCollection.floors.length, 27, "27个内容流模块必须全部保留，包括2个零高度懒加载模块");
 assert.equal(floorCollection.excluded.length, 6);
+
+const parentFloor = floorFixture("floorId-parent");
+const nestedFloor = floorFixture("floorId-nested");
+parentFloor.parentElement = contentFlow;
+nestedFloor.parentElement = parentFloor;
+const nestedContentFlow = {
+  className: "rax-view module-list-wrapper",
+  contains: (floor) => {
+    let current = floor;
+    while (current) {
+      if (current === nestedContentFlow) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+};
+parentFloor.parentElement = nestedContentFlow;
+const nestedFloorCollection = collectEligibleDomFloors({
+  querySelectorAll: (selector) => selector === ".module-list-wrapper"
+    ? [nestedContentFlow]
+    : [parentFloor, nestedFloor]
+});
+assert.deepEqual(
+  Array.from(nestedFloorCollection.floors, (floor) => floor.id),
+  ["floorId-parent"],
+  "嵌套在大模块内部的 floorId 不能重复生成大模块"
+);
+assert.equal(nestedFloorCollection.excluded[0].reason, "nested-floor");
+
+const structureParentFloor = {
+  id: "floorId-26142797554",
+  parentElement: null
+};
+const structureNestedFloor = {
+  id: "floorId-nested",
+  parentElement: structureParentFloor
+};
+let structureNodes = [];
+const structureRoot = {
+  querySelectorAll: (selector) => selector === "[id^='floorId-']"
+    ? [structureParentFloor, structureNestedFloor]
+    : structureNodes
+};
+assert.deepEqual(
+  Array.from(structureContext.SycmPageStructure.topLevelFloors(structureRoot), (floor) => floor.id),
+  ["floorId-26142797554"],
+  "页面结构扫描也必须排除嵌套 floorId"
+);
+const transientPortalNode = {
+  parentElement: null,
+  tagName: "DIV",
+  getAttribute: (name) => name === "data-spmd"
+    ? "20_shop_26142797554_popup"
+    : (name === "data-title" ? "活动弹窗" : null),
+  matches: () => false,
+  querySelector: () => null,
+  closest: () => null,
+  getBoundingClientRect: () => ({ left: 10, top: 20, width: 300, height: 400 })
+};
+structureNodes = [transientPortalNode];
+const firstStructureScan = structureContext.SycmPageStructure.scan(structureRoot);
+assert.equal(firstStructureScan[0].nodes.length, 1, "模块外 Portal 浮层必须通过 positionId 归属真实模块");
+structureNodes = [];
+const secondStructureScan = structureContext.SycmPageStructure.scan(structureRoot);
+assert.equal(secondStructureScan[0].nodes.length, 1, "短暂浮层消失后稳定扫描仍须保留逻辑内容");
+assert.equal(secondStructureScan[0].nodes[0].transientRemembered, true);
+assert.equal(secondStructureScan[0].nodes[0].targets.length, 0, "记忆层不得保留已消失 DOM 引用");
 assert.equal(67 + 10, 77, "67个真实子模块加10个合法空模块必须严格生成77行数据");
 assert.equal(
   collectEligibleDomFloors({
@@ -164,6 +243,88 @@ const carouselEntry = (suffix, clickUv, index) => ({
   matched: true,
   position: { clickUv: { value: clickUv }, lePayBuyerCnt: { value: 0 } }
 });
+
+const rectTarget = (x, y, width, height) => ({
+  isConnected: true,
+  getBoundingClientRect: () => ({ left: x, top: y, right: x + width, bottom: y + height, width, height }),
+  querySelector: () => null,
+  getAttribute: () => null,
+  tagName: "DIV"
+});
+const mediaEntry = {
+  id: "20_shop_26142797554_tcdiy0video",
+  blockId: "20_shop_26142797554",
+  blockWid: "26142797554",
+  index: 0,
+  matched: true,
+  target: rectTarget(0, 0, 313, 635),
+  targets: [],
+  position: {},
+  warningCode: "missing-api-data",
+  warning: "页面内容存在，当前接口暂无对应指标"
+};
+const hotspotEntry = {
+  id: "20_shop_26142797554_tcrq",
+  blockId: "20_shop_26142797554",
+  blockWid: "26142797554",
+  index: 1,
+  matched: true,
+  target: rectTarget(0, 0, 375, 666),
+  targets: [],
+  position: { clickUv: { value: 287 }, lePayBuyerCnt: { value: 3 } }
+};
+const associatedMediaRows = associateMediaHotspots([mediaEntry, hotspotEntry]);
+assert.equal(associatedMediaRows.length, 1, "重叠的视觉媒体层和点击热区必须合成一条业务内容");
+assert.equal(associatedMediaRows[0].itemName, "弹窗自定义视频");
+assert.equal(associatedMediaRows[0].position.clickUv.value, 287, "点击热区指标必须归属视觉媒体内容");
+assert.equal(associatedMediaRows[0].warningCode, "", "热区已有指标时不得继承媒体占位层的缺失接口警告");
+assert.deepEqual(
+  Array.from(associatedMediaRows[0].combinedPositionIds),
+  [mediaEntry.id, hotspotEntry.id]
+);
+const separateMediaRows = associateMediaHotspots([
+  mediaEntry,
+  { ...hotspotEntry, target: rectTarget(500, 0, 100, 100) }
+]);
+assert.equal(separateMediaRows.length, 2, "不重叠的节点不能误合并");
+const crossBlockRows = associateMediaHotspots([
+  mediaEntry,
+  { ...hotspotEntry, blockId: "20_shop_other", blockWid: "other" }
+]);
+assert.equal(crossBlockRows.length, 2, "不同大模块的节点不能跨模块合并");
+
+const rememberedPositions = new Map();
+const initialResolution = rememberPositionResolution(
+  "20_shop_26142797554_popup",
+  { floorId: "26142797554", itemName: "活动弹窗", description: "", target: rectTarget(0, 0, 100, 100), targets: [] },
+  rememberedPositions
+);
+assert.equal(initialResolution.floorId, "26142797554");
+const laterResolution = rememberPositionResolution(
+  "20_shop_26142797554_popup",
+  { floorId: "", itemName: "", description: "", target: null, targets: [] },
+  rememberedPositions
+);
+assert.equal(laterResolution.floorId, "26142797554", "短暂浮层消失后仍应保留已确认的大模块归属");
+assert.equal(laterResolution.itemName, "活动弹窗");
+assert.equal(laterResolution.target, null, "不得保留已经消失的 DOM 节点引用");
+const staleResolution = rememberPositionResolution(
+  "20_shop_26142797554_popup",
+  { floorId: "", itemName: "", description: "", target: null, targets: [] },
+  rememberedPositions,
+  () => false
+);
+assert.equal(staleResolution.floorId, "", "切换页面后已经不存在的大模块归属必须清除");
+assert.equal(
+  inferFloorIdFromPositionId("20_shop_26142797554_popup", (wid) => wid === "26142797554"),
+  "26142797554",
+  "Portal 浮层必须能通过接口位置前缀反查真实页面模块"
+);
+assert.equal(
+  inferFloorIdFromPositionId("20_shop_missing_popup", () => false),
+  "",
+  "无法对应真实页面模块的浮层不得进入业务模块"
+);
 const nestedSevenEntries = [];
 for (let innerIndex = 0; innerIndex < 7; innerIndex++) {
   if (innerIndex < 6) {
@@ -420,9 +581,9 @@ assert.deepEqual(
 );
 assert.deepEqual(Array.from(model.HEADERS), [
   "店铺结构", "模块内容", "内容描述", "点击人数", "支付人数", "点击率",
-  "引导支付转化率", "模块点击人数", "模块支付人数", "模块点击率", "模块转化率", "UV"
+  "引导支付转化率", "模块点击人数", "模块支付人数", "模块点击率", "模块转化率", "引导支付金额", "UV"
 ]);
-assert.equal(model.KEYS.length, 12);
+assert.equal(model.KEYS.length, 13);
 
 const payload = {
   data: {
@@ -432,12 +593,12 @@ const payload = {
         {
           模块内容: "KV-1", 内容描述: "核心商品", 点击人数: "478", 支付人数: 7,
           点击率: "1.18%", 引导支付转化率: "1.46%", 模块点击人数: 1601,
-          模块支付人数: 14, 模块点击率: "3.95%", 模块转化率: "0.87%", UV: "40,508"
+          模块支付人数: 14, 模块点击率: "3.95%", 模块转化率: "0.87%", 引导支付金额: 1234.56, UV: "40,508"
         },
         {
           模块内容: "KV-2", 内容描述: "粉底液", 点击人数: 56, 支付人数: 1,
           点击率: 0.0014, 引导支付转化率: 0.0179, 模块点击人数: 1601,
-          模块支付人数: 14, 模块点击率: 0.0395, 模块转化率: 0.0087, UV: 40508
+          模块支付人数: 14, 模块点击率: 0.0395, 模块转化率: 0.0087, 引导支付金额: 1234.56, UV: 40508
         }
       ]
     }]
@@ -474,7 +635,8 @@ const fixed = rows.map((row) => Array.from(model.toFixedRow(row, true)));
 assert.deepEqual(fixed[0].slice(0, 5), ["首屏", "主推1", "自定义描述", 478, 7]);
 assert.equal(fixed[0][3], rows[0].itemClickUsers, "D 列必须是点击人数");
 assert.equal(fixed[0][4], rows[0].itemPayUsers, "E 列必须是支付人数");
-assert.equal(fixed[0][11], rows[0].uv, "L 列必须是 UV");
+assert.equal(fixed[0][11], rows[0].moduleGuidePayAmount, "L 列必须是整个大模块的引导支付金额");
+assert.equal(fixed[0][12], rows[0].uv, "M 列必须是 UV");
 
 fixed[1][0] = "首屏";
 const sheetXml = context.SycmXlsxExporter.buildSheet(model.HEADERS, fixed);
@@ -483,7 +645,9 @@ assert.match(sheetXml, /<mergeCell ref="H2:H3"\/>/);
 assert.match(sheetXml, /<c r="D2" s="6"><v>478<\/v><\/c>/);
 assert.match(sheetXml, /<c r="E2" s="6"><v>7<\/v><\/c>/);
 assert.match(sheetXml, /<c r="F2" s="7"><v>0.0118<\/v><\/c>/);
-assert.match(sheetXml, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
+assert.match(sheetXml, /<mergeCell ref="L2:L3"\/>/);
+assert.match(sheetXml, /<c r="L2" s="6"><v>1234.56<\/v><\/c>/);
+assert.match(sheetXml, /<c r="M2" s="6"><v>40508<\/v><\/c>/);
 assert.ok(
   sheetXml.indexOf("<autoFilter ") < sheetXml.indexOf("<mergeCells "),
   "OOXML 要求 autoFilter 位于 mergeCells 之前，否则 Excel 会修复并删除 sheet1.xml 内容"
@@ -502,9 +666,10 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.16", "发布版本必须为2.6.16");
-assert.match(contentSource, /CONTENT_VERSION = "2\.6\.16"/, "内容脚本版本必须同步到2.6.16");
-assert.match(contentSource, /previousContentInstance\?\.version[\s\S]*previousContentInstance\.alive/, "重注入守卫必须校验旧实例仍存活");
+assert.equal(manifest.version, "2.6.19", "发布版本必须为2.6.19");
+assert.match(contentSource, /CONTENT_VERSION = "2\.6\.19"/, "内容脚本版本必须同步到2.6.19");
+assert.match(contentSource, /previousContentInstance\?\.version === CONTENT_VERSION[\s\S]*previousContentInstance\.activate\?\.\(\)/, "同版本重注入必须复用现有实例并重新激活");
+assert.match(contentSource, /previousContentInstance\?\.dispose\?\.\(\)/, "新版本注入前必须清理旧实例监听器和定时器");
 assert.match(contentSource, /activeMetricKey[\s\S]*renderActiveDiagnosticMetric/, "动态模块稳定后必须按当前指标重绘");
 assert.match(
   contentSource,
@@ -532,8 +697,9 @@ assert.match(contentSource, /buildDiagnosticRegistry/, "页面预览与 Excel �
 assert.match(contentSource, /matchedBlocks/, "必须记录页面匹配的大模块数量");
 assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子模块数量");
 assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
-assert.match(contentSource, /const children = exportableCarouselPositions\(blockEntry\.positions, policy\);/, "页面子模块必须按当前口径合并对应触点并过滤非内容控件");
-assert.match(contentSource, /combineCarouselPositions\(entry\.positions, activeCarouselPolicy\)/, "每个页面大模块都必须按当前口径独立执行两遍轮播解析");
+assert.match(contentSource, /exportableCarouselPositions\(blockEntry\.positions, policy\)/, "页面子模块必须按当前口径合并对应触点并过滤非内容控件");
+assert.match(contentSource, /inferMissingPositionZeros/, "接口缺失指标只能在模块总量可证明时推断为零");
+assert.match(contentSource, /exportableCarouselPositions\(entry\.positions, activeCarouselPolicy\)/, "每个页面大模块的页面角标和Excel必须共用归一化后的轮播解析结果");
 assert.match(contentSource, /nextCarouselSortIndex/, "普通和二级轮播必须共用稳定的页面轮播顺序键");
 assert.match(contentSource, /\[\.\.\.groups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "一级轮播必须按页面内部编号升序排列");
 assert.match(contentSource, /\[\.\.\.innerGroups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "二级轮播必须按一级内的二级编号升序排列");
@@ -571,7 +737,7 @@ assert.doesNotMatch(contentSource, /const sourceEntries = \[group\.topTouchpoint
 assert.match(contentSource, /`二级轮播内容-\$\{index \+ 1\}\.\$\{innerIndex \+ 1\}`/, "二级轮播 Excel 行必须保留两级序号");
 assert.match(contentSource, /if \(group\.topTouchpoint && !group\.descendants\.length\)/, "普通轮播只有触点数据时仍必须生成对应轮播内容行");
 assert.match(contentSource, /mergeEntries\(\[group\.topTouchpoint\], group\.topTouchpoint, `轮播内容-\$\{index \+ 1\}`/, "缺少 lhzlb 内容节点时必须使用同编号 pop 指标补齐轮播槽位");
-assert.match(contentSource, /position\.lePayRate = \{ value: payUsers \/ clickUv \}/, "合并后的引导支付转化率必须重新计算");
+assert.match(contentSource, /SycmDataModel\.deriveConversion\(payUsers, clickUv\)[\s\S]*position\.lePayRate = \{ value: derivedPayRate \}/, "合并后的引导支付转化率必须通过统一规则重新计算");
 assert.match(contentSource, /combinedPositionIds/, "预览和诊断清单必须标记被合并的触点 ID");
 assert.match(contentSource, /sourceTargets/, "综合后的页面标记必须收拢到一级触点");
 assert.match(contentSource, /querySelectorAll\(`\[data-spmd=/, "必须更新同一触点的全部轮播克隆节点");
@@ -583,7 +749,7 @@ assert.match(contentSource, /description: "",\s*itemClickUsers:/, "装修诊断 
 assert.match(contentSource, /if \(\/\^close\$\/i\.test\(suffix\)\) return false;/, "关闭按钮不能占用 Excel 子模块行");
 assert.doesNotMatch(contentSource, /\^\(close\|tcurl/, "页面主内容 tcurl 必须保留，不能与关闭按钮一起过滤");
 assert.match(contentSource, /refreshFromCurrentPage/, "每次预览或导出前必须重新获取当前页面诊断数据");
-assert.match(contentSource, /context\?\.pageId === queryValue\(location\.href, "pageId"\)/, "不得把其他页面的缓存数据用于当前页面");
+assert.match(contentSource, /SycmPageContext\.contextsMatch\(context, currentDiagnosticPageContext\(\)\)/, "不得把其他页面的缓存数据用于当前页面");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_DATA/, "后台必须支持按当前页面请求地址重新获取诊断数据");
 assert.match(backgroundSource, /cache: "no-store"/, "动态获取不得复用浏览器缓存响应");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_SNAPSHOT[\s\S]*carouselPolicy/, "后台必须把轮播口径转发给店铺预览页");
@@ -591,7 +757,7 @@ assert.match(contentSource, /audit[\s\S]*carouselPolicy: policy/, "页面快照�
 assert.match(contentSource, /装修诊断模块匹配清单\.json/, "必须支持导出逐项诊断清单");
 assert.match(contentSource, /querySelectorAll\\?\("\[data-spmd\]"\)|querySelectorAll\("\[data-spmd\]"\)/, "必须等待子模块 DOM 渲染");
 assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\);\s*chrome\.storage\.local\.set/, "进入表格预览前必须动态刷新当前页面数据和快照");
-assert.match(contentSource, /sycm-export-toolbar-spacer/, "顶部工具栏必须预留布局空间");
+assert.match(contentSource, /SPACER_ID = "sycm-decoration-exporter-toolbar-spacer"[\s\S]*document\.body\.insertBefore\(spacer/, "顶部工具栏必须预留布局空间");
 const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC[\s\S]*carouselPolicy/, "Excel预览刷新必须携带当前轮播口径");
 assert.match(previewSource, /policyPending[\s\S]*downloadTemplate\.disabled/, "口径待确认时必须禁用模板下载");
@@ -640,7 +806,7 @@ assert.match(previewSource, /groupKeys: selected\.map\(\(row\) => row\.groupKey\
 assert.match(previewSource, /groupKeys: matchedRows\.map\(\(row\) => row\.groupKey\)/, "最终数据表合并范围必须使用稳定大模块分组键");
 assert.match(previewStateSource, /row\.stableBlockId \|\| row\.sourceBlockId/, "大模块必须优先使用稳定ID分组");
 assert.match(previewStateSource, /row\.moduleClickUsers,[\s\S]*row\.modulePayUsers,[\s\S]*row\.moduleClickRate,[\s\S]*row\.moduleConversionRate/, "旧快照缺少稳定ID时必须保留H～K兼容分组");
-assert.match(previewSource, /values\[11\] = index === 0 \? \(row\.uv \?\? null\) : \{ formula: "=\$L\$2" \}/, "文案模板 L2 必须写入当前UV，L3起使用绝对引用同步L2");
+assert.match(previewSource, /values\[12\] = index === 0 \? \(row\.uv \?\? null\) : \{ formula: "=\$M\$2" \}/, "文案模板 M2 必须写入当前UV，M3起使用绝对引用同步M2");
 assert.match(previewSource, /state\.templateOrder\.length \? display\(row\[key\], key\) : ""/, "下载模板前的预览 D～L 必须暂时留空");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC/, "下载最终数据表前必须从当前店铺预览重新抓取 D～L");
 assert.match(previewSource, /setAuthorizationMode\("direct", "已确认当前文案，可以下载最终数据表"\)/, "直接确认当前文案必须满足成品下载条件");
@@ -742,10 +908,11 @@ assert.equal(stableMetadataResolved.differences[0].removed.length, 0);
   const zip = await JSZip.loadAsync(fs.readFileSync(output));
   const generatedSheet = await zip.file("xl/worksheets/sheet1.xml").async("string");
   assert.match(generatedSheet, /<c r="D2" s="6"><v>478<\/v><\/c>/);
-  assert.match(generatedSheet, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
+  assert.match(generatedSheet, /<c r="L2" s="6"><v>1234.56<\/v><\/c>/);
+  assert.match(generatedSheet, /<c r="M2" s="6"><v>40508<\/v><\/c>/);
   const templateRowsForTest = fixed.map((row, rowIndex) => row.map((value, index) =>
-    index < 3 ? value : (index === 11
-      ? (rowIndex === 0 ? row[11] : { formula: "=$L$2" })
+    index < 3 ? value : (index === 12
+      ? (rowIndex === 0 ? row[12] : { formula: "=$M$2" })
       : null)
   ));
   const templateBlob = await context.SycmXlsxExporter.createXlsxBlob({
@@ -771,17 +938,17 @@ assert.equal(stableMetadataResolved.differences[0].removed.length, 0);
   const templateSheet = await templateZip.file("xl/worksheets/sheet1.xml").async("string");
   assert.match(templateWorkbook, /name="_模板映射"[^>]*state="veryHidden"/);
   assert.match(templateWorkbook, /<calcPr[^>]*fullCalcOnLoad="1"[^>]*forceFullCalc="1"/);
-  assert.match(templateSheet, /<c r="L2" s="6"><v>40508<\/v><\/c>/);
-  assert.match(templateSheet, /<c r="L3" s="6"><f>\$L\$2<\/f><v><\/v><\/c>/);
+  assert.match(templateSheet, /<c r="M2" s="6"><v>40508<\/v><\/c>/);
+  assert.match(templateSheet, /<c r="M3" s="6"><f>\$M\$2<\/f><v><\/v><\/c>/);
   const multiRows = Array.from({ length: 5 }, (_, index) => {
     const row = [...fixed[0]];
-    row[11] = index === 0 ? 40508 : { formula: "=$L$2" };
+    row[12] = index === 0 ? 40508 : { formula: "=$M$2" };
     return row;
   });
   const multiBlob = await context.SycmXlsxExporter.createXlsxBlob({ headers: model.HEADERS, rows: multiRows });
   const multiZip = await JSZip.loadAsync(Buffer.from(await multiBlob.arrayBuffer()));
   const multiSheet = await multiZip.file("xl/worksheets/sheet1.xml").async("string");
-  assert.equal((multiSheet.match(/<f>\$L\$2<\/f>/g) || []).length, 4, "L3至最后一行必须全部引用L2");
+  assert.equal((multiSheet.match(/<f>\$M\$2<\/f>/g) || []).length, 4, "M3至最后一行必须全部引用M2");
   assert.match(mappingSheet, /<t xml:space="preserve">row-1<\/t>/);
   assert.match(mappingSheet, /<t xml:space="preserve">row-2<\/t>/);
   assert.match(mappingSheet, /<t xml:space="preserve">稳定大模块ID<\/t>/);
@@ -791,7 +958,7 @@ assert.equal(stableMetadataResolved.differences[0].removed.length, 0);
   assert.match(mappingSheet, /<dimension ref="A1:I3"\/>/);
   assert.match(mappingSheet, /<t xml:space="preserve">轮播口径<\/t>/);
   assert.match(mappingSheet, /&quot;mergeTouchpoints&quot;:false/);
-  console.log("All data model, A-L mapping, and XLSX package tests passed.");
+  console.log("All data model, A-M mapping, and XLSX package tests passed.");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

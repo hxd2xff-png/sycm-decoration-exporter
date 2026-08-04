@@ -20,7 +20,8 @@
           row.moduleClickUsers,
           row.modulePayUsers,
           row.moduleClickRate,
-          row.moduleConversionRate
+          row.moduleConversionRate,
+          row.moduleGuidePayAmount
         ]);
         if (fallback !== previousFallback) {
           fallbackOrdinal++;

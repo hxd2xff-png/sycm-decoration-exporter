@@ -13,13 +13,11 @@ const ensurePageBridge = async (tabId) => {
   } catch (firstError) {
     await chrome.scripting.executeScript({
       target: { tabId },
-      world: "MAIN",
-      files: ["page-hook.js"]
-    });
-    await chrome.scripting.executeScript({
-      target: { tabId },
       world: "ISOLATED",
-      files: ["vendor/jszip.min.js", "shared/data-model.js", "shared/carousel-policy.js", "xlsx-export.js", "content.js"]
+      files: [
+        "vendor/jszip.min.js", "shared/data-model.js", "shared/carousel-policy.js",
+        "shared/page-context.js", "shared/page-structure.js", "xlsx-export.js", "content.js"
+      ]
     });
     try {
       return await chrome.tabs.sendMessage(tabId, { type: "ACTIVATE_PAGE_PREVIEW" });

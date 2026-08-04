@@ -21,14 +21,14 @@
   };
   const buildSheet = (headers, fixedRows, groupKeys = []) => {
     const rowsXml = [];
-    rowsXml.push(`<row r="1" ht="30" customHeight="1">${headers.map((v, i) => cell(1, i, v, i === 11 ? 3 : (i >= 6 ? 2 : 1))).join("")}</row>`);
+    rowsXml.push(`<row r="1" ht="30" customHeight="1">${headers.map((v, i) => cell(1, i, v, i === 12 ? 3 : (i >= 6 ? 2 : 1))).join("")}</row>`);
     fixedRows.forEach((values, index) => {
       const r = index + 2;
       const description = String(values[2] ?? "");
       const visualLines = Math.max(description.split(/\r?\n/).length, Math.ceil(description.length / 36));
       const rowHeight = Math.min(120, Math.max(26, 18 * visualLines));
       rowsXml.push(`<row r="${r}" ht="${rowHeight}" customHeight="1">${values.map((v, i) => {
-        const style = [5, 5, 5, 6, 6, 7, 7, 6, 6, 7, 7, 6][i];
+        const style = [5, 5, 5, 6, 6, 7, 7, 6, 6, 7, 7, 6, 6][i];
         return cell(r, i, v, style);
       }).join("")}</row>`);
     });
@@ -40,7 +40,7 @@
       let end = start;
       while (end + 1 < fixedRows.length && (groupKeys[end + 1] ?? fixedRows[end + 1][0]) === group) end++;
       if (end > start) {
-        for (const col of ["A", "H", "I", "J", "K"]) merges.push(`${col}${start + 2}:${col}${end + 2}`);
+        for (const col of ["A", "H", "I", "J", "K", "L"]) merges.push(`${col}${start + 2}:${col}${end + 2}`);
       }
       start = end + 1;
     }
@@ -49,16 +49,17 @@
       : "";
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:L${fixedRows.length + 1}"/>
+  <dimension ref="A1:M${fixedRows.length + 1}"/>
   <sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
   <cols>
     <col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="20" customWidth="1"/>
     <col min="3" max="3" width="28" customWidth="1"/><col min="4" max="5" width="13" customWidth="1"/>
     <col min="6" max="7" width="18" customWidth="1"/><col min="8" max="9" width="16" customWidth="1"/>
-    <col min="10" max="11" width="16" customWidth="1"/><col min="12" max="12" width="13" customWidth="1"/>
+    <col min="10" max="11" width="16" customWidth="1"/><col min="12" max="12" width="18" customWidth="1"/>
+    <col min="13" max="13" width="13" customWidth="1"/>
   </cols>
   <sheetData>${rowsXml.join("")}</sheetData>
-  <autoFilter ref="A1:L${fixedRows.length + 1}"/>${mergeXml}
+  <autoFilter ref="A1:M${fixedRows.length + 1}"/>${mergeXml}
 </worksheet>`;
   };
   const buildMappingSheet = (mapping, metadata = {}) => {
