@@ -757,13 +757,51 @@
     if (/^close$/i.test(suffix)) return false;
     return true;
     });
-  const alignOfficialCarouselMetrics = (pageEntries = [], availableEntries = []) => {
+  const combineOfficialContentAndTouchpoint = (contentPosition, touchpointPosition) => {
+    if (!touchpointPosition) return contentPosition;
+    const position = { ...(contentPosition || {}) };
+    CAROUSEL_COUNT_KEYS.forEach((key) => {
+      const values = [contentPosition, touchpointPosition]
+        .map((record) => metricValue(record, key))
+        .filter((value) => value != null);
+      if (values.length) position[key] = { value: values.reduce((sum, value) => sum + value, 0) };
+    });
+    const clickRateValues = [contentPosition, touchpointPosition]
+      .map((record) => metricValue(record, "clickRate", true))
+      .filter((value) => value != null);
+    if (clickRateValues.length) {
+      position.clickRate = { value: clickRateValues.reduce((sum, value) => sum + value, 0) };
+    }
+    const clickUv = metricValue(position, "clickUv");
+    const payUsers = metricValue(position, "lePayBuyerCnt");
+    const derivedPayRate = SycmDataModel.deriveConversion(payUsers, clickUv);
+    if (derivedPayRate != null) {
+      position.lePayRate = { value: derivedPayRate };
+    } else {
+      const explicitPayRate = metricValue(contentPosition, "lePayRate", true) ??
+        metricValue(touchpointPosition, "lePayRate", true);
+      if (explicitPayRate != null) position.lePayRate = { value: explicitPayRate };
+    }
+    return position;
+  };
+  const alignOfficialCarouselMetrics = (
+    pageEntries = [],
+    availableEntries = [],
+    requestedPolicy = SycmCarouselPolicy.DEFAULT
+  ) => {
+    const policy = SycmCarouselPolicy.normalize(requestedPolicy);
     const canonicalByBlockAndGroup = new Map();
+    const touchpointByBlockAndGroup = new Map();
     availableEntries.forEach((entry) => {
       const match = positionSuffix(entry).match(/^lhzlb(\d+)$/i);
       const blockId = String(entry?.blockId || "");
-      if (!match || !blockId || !entry?.position) return;
-      canonicalByBlockAndGroup.set(`${blockId}:${Number(match[1])}`, entry);
+      if (match && blockId && entry?.position) {
+        canonicalByBlockAndGroup.set(`${blockId}:${Number(match[1])}`, entry);
+      }
+      const touchpointMatch = positionSuffix(entry).match(/^pop(\d+)$/i);
+      if (touchpointMatch && blockId && entry?.position) {
+        touchpointByBlockAndGroup.set(`${blockId}:${Number(touchpointMatch[1])}`, entry);
+      }
     });
     return pageEntries.map((entry) => {
       const group = entry?.hierarchy?.level1Group;
@@ -773,19 +811,26 @@
         entry.hierarchy?.ordinaryTouchpointOnly ||
         entry.hierarchy?.level2Group != null
       ) return entry;
-      const canonical = canonicalByBlockAndGroup.get(`${String(entry.blockId || "")}:${group}`);
+      const key = `${String(entry.blockId || "")}:${group}`;
+      const canonical = canonicalByBlockAndGroup.get(key);
       if (!canonical) return entry;
+      const touchpoint = policy.mergeTouchpoints ? touchpointByBlockAndGroup.get(key) : null;
       return {
         ...entry,
-        position: canonical.position,
+        position: combineOfficialContentAndTouchpoint(canonical.position, touchpoint?.position),
         matched: true,
         warningCode: "",
         warning: "",
         combinedPositionIds: [...new Set([
           ...(entry.combinedPositionIds || [entry.id]).filter(Boolean),
-          canonical.id
-        ])],
-        hierarchy: { ...(entry.hierarchy || {}), officialAggregateAligned: true }
+          canonical.id,
+          touchpoint?.id
+        ].filter(Boolean))],
+        hierarchy: {
+          ...(entry.hierarchy || {}),
+          officialAggregateAligned: true,
+          officialMetricSourceIds: [canonical.id, touchpoint?.id].filter(Boolean)
+        }
       };
     });
   };
@@ -804,7 +849,8 @@
     [
       ...(blockEntry?.positions || []),
       ...(registry.positions || []).filter((entry) => entry.blockId === blockEntry?.id)
-    ]
+    ],
+    policy
   );
   const inferMissingPositionZeros = (
     entries = [],
@@ -1507,6 +1553,7 @@
                 combinedPositionIds: position.combinedPositionIds || [],
                 matchedOnPage: position.matched,
                 officialAggregateAligned: Boolean(position.hierarchy?.officialAggregateAligned),
+                officialMetricSourceIds: position.hierarchy?.officialMetricSourceIds || [],
                 itemName: position.itemName,
                 description: position.description,
                 metrics: {

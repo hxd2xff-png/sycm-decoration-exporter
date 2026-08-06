@@ -361,8 +361,8 @@ const popupAlignedRows = alignOfficialCarouselMetrics(
   [...popupCarouselEntries, ...popupCanonicalEntries]
 );
 assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
-assert.equal(popupAlignedRows[0].position.clickUv.value, 101, "popup carousel group 0 must use lhzlb0 metrics");
-assert.equal(popupAlignedRows[1].position.clickUv.value, 202, "popup carousel group 1 must use lhzlb1 metrics");
+assert.equal(popupAlignedRows[0].position.clickUv.value, 102, "popup carousel group 0 must merge pop0 into lhzlb0 under default policy");
+assert.equal(popupAlignedRows[1].position.clickUv.value, 206, "popup carousel group 1 must merge pop1 into lhzlb1 under default policy");
 assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
 assert.equal(
   popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
@@ -435,8 +435,61 @@ const alignedConsumerRows = alignedExportableBlockPositions(
 );
 assert.equal(
   alignedConsumerRows[0].position.clickUv.value,
+  102,
+  "default ordinary-carousel policy must add pop0 touchpoint metrics to official lhzlb0 content metrics"
+);
+const standaloneAlignedRows = alignedExportableBlockPositions(
+  { id: popupCarouselBlockId, positions: popupCarouselEntries },
+  { positions: popupCanonicalEntries },
+  { mergeTouchpoints: false, standaloneTouchpoints: true }
+);
+assert.equal(
+  standaloneAlignedRows.find((entry) => entry.hierarchy?.ordinaryTouchpointOnly)?.position.clickUv.value,
+  1,
+  "ordinary touchpoint must keep its own metric when standalone rows are enabled"
+);
+assert.equal(
+  standaloneAlignedRows.find((entry) => entry.hierarchy?.level1Group === 0 && !entry.hierarchy?.ordinaryTouchpointOnly)
+    ?.position.clickUv.value,
   101,
-  "page badges and diagnostic module details must consume the same aligned rows as Excel"
+  "ordinary content must exclude touchpoint metrics when merge is disabled"
+);
+const ignoredTouchpointAlignedRows = alignedExportableBlockPositions(
+  { id: popupCarouselBlockId, positions: popupCarouselEntries },
+  { positions: popupCanonicalEntries },
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+);
+assert.equal(
+  ignoredTouchpointAlignedRows.some((entry) => entry.hierarchy?.ordinaryTouchpointOnly),
+  false,
+  "ordinary touchpoints must be omitted when merge and standalone rows are both disabled"
+);
+assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
+const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
+const apiOnlyTouchpointAligned = alignOfficialCarouselMetrics(
+  [{
+    ...ordinaryCarouselCombined[0],
+    combinedPositionIds: [`${popupCarouselBlockId}_lb00video`]
+  }],
+  [
+    { ...popupCanonicalEntries[0], position: { lePayRate: { value: 0.25 } } },
+    {
+      id: apiOnlyTouchpointId,
+      blockId: popupCarouselBlockId,
+      matched: true,
+      position: { clickUv: { value: 1 } }
+    }
+  ]
+)[0];
+assert.equal(
+  apiOnlyTouchpointAligned.position.lePayRate.value,
+  0.25,
+  "explicit official conversion rate must survive when merged counts cannot derive a replacement"
+);
+assert.equal(
+  apiOnlyTouchpointAligned.combinedPositionIds.includes(apiOnlyTouchpointId),
+  true,
+  "an API-only pop touchpoint consumed by merge policy must be recorded as a row source"
 );
 
 const nestedSevenEntries = [];
@@ -513,6 +566,15 @@ assert.deepEqual(
   "一级触点行只能包含自身 positionId"
 );
 assert.equal(nestedWithLevelOneRows[0].hierarchy.level1TouchpointOnly, true);
+const nestedWithHiddenOrdinaryTouchpoints = exportableCarouselPositions(
+  nestedWithLevelOneTouchpoints,
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+);
+assert.equal(
+  nestedWithHiddenOrdinaryTouchpoints.filter((entry) => entry.hierarchy?.level1TouchpointOnly).length,
+  2,
+  "nested-carousel level-one touchpoints must stay as standalone rows regardless of ordinary-carousel policy"
+);
 
 const repeatedLayoutModuleA = exportableCarouselPositions([
   carouselEntry("pop0", 100, 3),
