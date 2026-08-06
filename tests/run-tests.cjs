@@ -636,6 +636,59 @@ assert.deepEqual(
   [6, 50, 6, 11, 6, 12, 172],
   "a hydrated pop1 must remain visible when ordinary touchpoints are standalone"
 );
+const transientSecondSlideBlock = {
+  id: popupCarouselBlockId,
+  positions: [
+    {
+      id: `${popupCarouselBlockId}_pop1`,
+      blockId: popupCarouselBlockId,
+      index: 1,
+      matched: true,
+      pageLogicalNode: true,
+      position: { clickUv: { value: 55 } }
+    },
+    targetDomDetailedEntries[3]
+  ]
+};
+const transientSecondSlideRegistry = {
+  positions: [
+    {
+      id: `${popupCarouselBlockId}_pop1`,
+      blockId: popupCarouselBlockId,
+      matched: true,
+      position: { clickUv: { value: 55 } }
+    },
+    {
+      id: `${popupCarouselBlockId}_lhzlb1`,
+      blockId: popupCarouselBlockId,
+      matched: true,
+      position: { clickUv: { value: 3 } }
+    }
+  ]
+};
+const transientSecondSlideRows = (policy) => alignedExportableBlockPositions(
+  transientSecondSlideBlock,
+  transientSecondSlideRegistry,
+  policy
+);
+assert.deepEqual(
+  Array.from(transientSecondSlideRows({ mergeTouchpoints: true, standaloneTouchpoints: true }),
+    (entry) => entry.position?.clickUv?.value),
+  [58, 172],
+  "a DOM-confirmed transient slide must merge pop1 with lhzlb1 even when its detailed content nodes are absent"
+);
+assert.deepEqual(
+  Array.from(transientSecondSlideRows({ mergeTouchpoints: false, standaloneTouchpoints: true }),
+    (entry) => entry.position?.clickUv?.value),
+  [55, 3, 172],
+  "a transient slide must keep both standalone pop1 and canonical content rows"
+);
+assert.deepEqual(
+  Array.from(transientSecondSlideRows({ mergeTouchpoints: false, standaloneTouchpoints: false }),
+    (entry) => entry.position?.clickUv?.value),
+  [3, 172],
+  "omitting touchpoints must never delete the DOM-confirmed carousel content row"
+);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],

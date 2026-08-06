@@ -923,6 +923,45 @@
       }));
     return restored.length ? [...hydratedPagePositions, ...restored] : hydratedPagePositions;
   };
+  const restoreDomConfirmedOrdinaryCarouselContents = (pagePositions = [], apiPositions = []) => {
+    if (pagePositions.some((entry) => /^(?:lbtwo\d+lb.+|twopop\d+pop\d+)$/i.test(positionSuffix(entry)))) {
+      return pagePositions;
+    }
+    const confirmedGroups = new Set(
+      pagePositions
+        .map((entry) => positionSuffix(entry).match(/^pop(\d+)$/i))
+        .filter(Boolean)
+        .map((match) => Number(match[1]))
+    );
+    if (!confirmedGroups.size) return pagePositions;
+    const canonicalByGroup = new Map();
+    apiPositions.forEach((entry) => {
+      const match = positionSuffix(entry).match(/^lhzlb(\d+)$/i);
+      if (match && entry?.position) canonicalByGroup.set(Number(match[1]), entry);
+    });
+    const knownGroups = [...confirmedGroups].sort((a, b) => String(b).length - String(a).length || b - a);
+    const contentGroups = new Set();
+    pagePositions.forEach((entry) => {
+      const suffix = positionSuffix(entry);
+      let match = suffix.match(/^lhzlb(\d+)$/i);
+      if (match) {
+        contentGroups.add(Number(match[1]));
+        return;
+      }
+      match = suffix.match(/^lb(?!two)(.+)$/i);
+      if (!match) return;
+      const group = knownGroups.find((index) => match[1].startsWith(String(index)));
+      if (group != null) contentGroups.add(group);
+    });
+    const restored = [...confirmedGroups]
+      .filter((group) => !contentGroups.has(group) && canonicalByGroup.has(group))
+      .map((group) => ({
+        ...canonicalByGroup.get(group),
+        pageLogicalNode: true,
+        restoredFromDomConfirmedCarouselContent: true
+      }));
+    return restored.length ? [...pagePositions, ...restored] : pagePositions;
+  };
   const alignedExportableBlockPositions = (
     blockEntry,
     registry = {},
@@ -930,7 +969,10 @@
   ) => {
     const pagePositions = blockEntry?.positions || [];
     const apiPositions = (registry.positions || []).filter((entry) => entry.blockId === blockEntry?.id);
-    const completePagePositions = restoreDomConfirmedOrdinaryTouchpoints(pagePositions, apiPositions);
+    const completePagePositions = restoreDomConfirmedOrdinaryCarouselContents(
+      restoreDomConfirmedOrdinaryTouchpoints(pagePositions, apiPositions),
+      apiPositions
+    );
     return alignOfficialCarouselMetrics(
       exportableCarouselPositions(completePagePositions, policy),
       [...completePagePositions, ...apiPositions],
