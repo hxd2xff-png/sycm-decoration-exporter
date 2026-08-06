@@ -812,6 +812,10 @@
         entry.hierarchy?.level2Group != null
       ) return entry;
       const key = `${String(entry.blockId || "")}:${group}`;
+      const hasPageDetailedContent = (entry.combinedPositionIds || [entry.id]).some((id) =>
+        /^lb(?!two)/i.test(String(id || "").split("_").pop() || "")
+      );
+      if (hasPageDetailedContent) return entry;
       const canonical = canonicalByBlockAndGroup.get(key);
       if (!canonical) return entry;
       const hasDomTouchpoint = Number(entry.hierarchy?.level1Touchpoints) > 0;

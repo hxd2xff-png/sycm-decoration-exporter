@@ -384,13 +384,13 @@ const popupAlignedRows = alignOfficialCarouselMetrics(
   [...popupCarouselEntries, ...popupCanonicalEntries]
 );
 assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
-assert.equal(popupAlignedRows[0].position.clickUv.value, 102, "popup carousel group 0 must use lhzlb0 plus policy-eligible pop0 without duplicate page components");
-assert.equal(popupAlignedRows[1].position.clickUv.value, 206, "popup carousel group 1 must use lhzlb1 plus policy-eligible pop1 without duplicate page components");
+assert.equal(popupAlignedRows[0].position.clickUv.value, 6, "DOM-detailed carousel group 0 must keep the page-preview metric");
+assert.equal(popupAlignedRows[1].position.clickUv.value, 15, "DOM-detailed carousel group 1 must keep the page-preview metric");
 assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
 assert.equal(
   popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
-  true,
-  "official aggregate ID must be recorded as a source of the page carousel row"
+  false,
+  "official aggregate must not be recorded when the page DOM already supplies detailed metrics"
 );
 const ordinaryCarouselCombined = exportableCarouselPositions(
   popupCarouselEntries.filter((entry) => !entry.id.endsWith("kpdiy0video"))
@@ -401,8 +401,8 @@ const ordinaryAlignedRows = alignOfficialCarouselMetrics(
 );
 assert.equal(
   ordinaryAlignedRows[0].position.clickUv.value,
-  101,
-  "ordinary carousel must use the official aggregate without duplicate page components"
+  6,
+  "ordinary carousel must keep its page-preview metric when DOM detail exists"
 );
 const standaloneTouchpoint = {
   ...popupCarouselCombined[0],
@@ -458,8 +458,8 @@ const alignedConsumerRows = alignedExportableBlockPositions(
 );
 assert.equal(
   alignedConsumerRows[0].position.clickUv.value,
-  102,
-  "default ordinary-carousel policy must use official lhzlb0 plus pop0 without duplicate page components"
+  6,
+  "default ordinary-carousel policy must keep the page-preview row result"
 );
 const standaloneAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -474,8 +474,8 @@ assert.equal(
 assert.equal(
   standaloneAlignedRows.find((entry) => entry.hierarchy?.level1Group === 0 && !entry.hierarchy?.ordinaryTouchpointOnly)
     ?.position.clickUv.value,
-  101,
-  "ordinary content must use only the official aggregate when merge is disabled"
+  5,
+  "ordinary content must match the page-preview row when merge is disabled"
 );
 const ignoredTouchpointAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -487,7 +487,38 @@ assert.equal(
   false,
   "ordinary touchpoints must be omitted when merge and standalone rows are both disabled"
 );
-assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
+assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 5);
+const targetDomDetailedEntries = [
+  carouselEntry("lb02", 50, 0),
+  carouselEntry("lb13", 11, 1),
+  carouselEntry("lb22", 20, 2),
+  {
+    id: `${popupCarouselBlockId}_kpdiy0video`,
+    blockId: popupCarouselBlockId,
+    index: 3,
+    matched: true,
+    position: { clickUv: { value: 172 } }
+  }
+].map((entry) => ({
+  ...entry,
+  id: entry.id.startsWith("block_")
+    ? `${popupCarouselBlockId}_${entry.id.slice(6)}`
+    : entry.id,
+  blockId: popupCarouselBlockId
+}));
+const targetDomDetailedRows = alignOfficialCarouselMetrics(
+  exportableCarouselPositions(
+    targetDomDetailedEntries,
+    { mergeTouchpoints: false, standaloneTouchpoints: false }
+  ),
+  popupCanonicalEntries,
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+);
+assert.deepEqual(
+  Array.from(targetDomDetailedRows, (entry) => entry.position?.clickUv?.value),
+  [50, 11, 20, 172],
+  "目标模块必须保持外部页面 DOM 的 50/11/20，并让独立弹窗稳定为 172"
+);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],
@@ -519,13 +550,13 @@ const apiOnlyTouchpointSources = [
   )[0];
   assert.equal(
     aligned.position.clickUv.value,
-    101,
+    5,
     "API-only pop metrics must be ignored when page DOM has no real touchpoint"
   );
   assert.equal(
-    aligned.position.lePayRate.value,
-    0.25,
-    "official content conversion rate must survive when API-only pop is ignored"
+    aligned.position.lePayRate?.value,
+    undefined,
+    "official aggregate rate must not overwrite a DOM-detailed page row"
   );
   assert.equal(
     aligned.combinedPositionIds.includes(apiOnlyTouchpointId),
