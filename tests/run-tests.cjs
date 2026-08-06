@@ -285,6 +285,29 @@ assert.deepEqual(
   Array.from(associatedMediaRows[0].combinedPositionIds),
   [mediaEntry.id, hotspotEntry.id]
 );
+const measuredPopupMedia = {
+  ...mediaEntry,
+  id: "20_shop_26158011349_kpdiy0video",
+  blockId: "20_shop_26158011349",
+  blockWid: "26158011349",
+  position: { clickUv: { value: 172 } },
+  warningCode: "",
+  warning: ""
+};
+const transientCarouselHotspot = {
+  ...hotspotEntry,
+  id: "20_shop_26158011349_tcrq",
+  blockId: "20_shop_26158011349",
+  blockWid: "26158011349",
+  position: { clickUv: { value: 20 } }
+};
+const stableMeasuredPopupRows = associateMediaHotspots([measuredPopupMedia, transientCarouselHotspot]);
+assert.equal(stableMeasuredPopupRows.length, 2, "已有接口指标的独立弹窗不得吸收动态重叠热区");
+assert.equal(
+  stableMeasuredPopupRows.find((entry) => entry.id === measuredPopupMedia.id)?.position.clickUv.value,
+  172,
+  "独立弹窗已有的 172 必须保持稳定，不能随当前轮播热区变成 192"
+);
 const separateMediaRows = associateMediaHotspots([
   mediaEntry,
   { ...hotspotEntry, target: rectTarget(500, 0, 100, 100) }
@@ -361,8 +384,8 @@ const popupAlignedRows = alignOfficialCarouselMetrics(
   [...popupCarouselEntries, ...popupCanonicalEntries]
 );
 assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
-assert.equal(popupAlignedRows[0].position.clickUv.value, 107, "popup carousel group 0 must retain page content before adding lhzlb0 and pop0");
-assert.equal(popupAlignedRows[1].position.clickUv.value, 217, "popup carousel group 1 must retain page content before adding lhzlb1 and pop1");
+assert.equal(popupAlignedRows[0].position.clickUv.value, 102, "popup carousel group 0 must use lhzlb0 plus policy-eligible pop0 without duplicate page components");
+assert.equal(popupAlignedRows[1].position.clickUv.value, 206, "popup carousel group 1 must use lhzlb1 plus policy-eligible pop1 without duplicate page components");
 assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
 assert.equal(
   popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
@@ -378,8 +401,8 @@ const ordinaryAlignedRows = alignOfficialCarouselMetrics(
 );
 assert.equal(
   ordinaryAlignedRows[0].position.clickUv.value,
-  107,
-  "ordinary carousel must retain page content and use the same official aggregate and touchpoint rule"
+  101,
+  "ordinary carousel must use the official aggregate without duplicate page components"
 );
 const standaloneTouchpoint = {
   ...popupCarouselCombined[0],
@@ -435,8 +458,8 @@ const alignedConsumerRows = alignedExportableBlockPositions(
 );
 assert.equal(
   alignedConsumerRows[0].position.clickUv.value,
-  107,
-  "default ordinary-carousel policy must retain page components before adding official lhzlb0 and pop0 metrics"
+  102,
+  "default ordinary-carousel policy must use official lhzlb0 plus pop0 without duplicate page components"
 );
 const standaloneAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -451,8 +474,8 @@ assert.equal(
 assert.equal(
   standaloneAlignedRows.find((entry) => entry.hierarchy?.level1Group === 0 && !entry.hierarchy?.ordinaryTouchpointOnly)
     ?.position.clickUv.value,
-  106,
-  "ordinary content must retain page components and exclude touchpoint metrics when merge is disabled"
+  101,
+  "ordinary content must use only the official aggregate when merge is disabled"
 );
 const ignoredTouchpointAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -464,7 +487,7 @@ assert.equal(
   false,
   "ordinary touchpoints must be omitted when merge and standalone rows are both disabled"
 );
-assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 106);
+assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],
@@ -496,7 +519,7 @@ const apiOnlyTouchpointSources = [
   )[0];
   assert.equal(
     aligned.position.clickUv.value,
-    106,
+    101,
     "API-only pop metrics must be ignored when page DOM has no real touchpoint"
   );
   assert.equal(

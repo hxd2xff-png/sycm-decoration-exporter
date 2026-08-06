@@ -428,7 +428,7 @@
     const consumed = new Set();
     const output = [];
     source.forEach((media) => {
-      if (consumed.has(media) || !mediaContentName(media)) return;
+      if (consumed.has(media) || !mediaContentName(media) || entryHasMetrics(media)) return;
       const candidates = source
         .filter((candidate) =>
           candidate !== media &&
@@ -820,7 +820,7 @@
         : null;
       return {
         ...entry,
-        position: combineOfficialContentAndTouchpoint(entry.position, canonical.position),
+        position: combineOfficialContentAndTouchpoint(canonical.position, touchpoint?.position),
         matched: true,
         warningCode: "",
         warning: "",
