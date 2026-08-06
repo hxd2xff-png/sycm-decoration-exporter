@@ -466,31 +466,49 @@ assert.equal(
 );
 assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
-const apiOnlyTouchpointAligned = alignOfficialCarouselMetrics(
-  [{
-    ...ordinaryCarouselCombined[0],
-    combinedPositionIds: [`${popupCarouselBlockId}_lb00video`]
-  }],
-  [
-    { ...popupCanonicalEntries[0], position: { lePayRate: { value: 0.25 } } },
-    {
-      id: apiOnlyTouchpointId,
-      blockId: popupCarouselBlockId,
-      matched: true,
-      position: { clickUv: { value: 1 } }
-    }
-  ]
-)[0];
-assert.equal(
-  apiOnlyTouchpointAligned.position.lePayRate.value,
-  0.25,
-  "explicit official conversion rate must survive when merged counts cannot derive a replacement"
-);
-assert.equal(
-  apiOnlyTouchpointAligned.combinedPositionIds.includes(apiOnlyTouchpointId),
-  true,
-  "an API-only pop touchpoint consumed by merge policy must be recorded as a row source"
-);
+const noDomTouchpointRow = {
+  ...ordinaryCarouselCombined[0],
+  combinedPositionIds: [`${popupCarouselBlockId}_lb00video`],
+  hierarchy: {
+    ...ordinaryCarouselCombined[0].hierarchy,
+    level1Touchpoints: 0
+  }
+};
+const apiOnlyTouchpointSources = [
+  { ...popupCanonicalEntries[0], position: { clickUv: { value: 101 }, lePayRate: { value: 0.25 } } },
+  {
+    id: apiOnlyTouchpointId,
+    blockId: popupCarouselBlockId,
+    matched: true,
+    position: { clickUv: { value: 1 } }
+  }
+];
+[
+  { mergeTouchpoints: true, standaloneTouchpoints: true },
+  { mergeTouchpoints: false, standaloneTouchpoints: true },
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+].forEach((policy) => {
+  const aligned = alignOfficialCarouselMetrics(
+    [noDomTouchpointRow],
+    apiOnlyTouchpointSources,
+    policy
+  )[0];
+  assert.equal(
+    aligned.position.clickUv.value,
+    101,
+    "API-only pop metrics must be ignored when page DOM has no real touchpoint"
+  );
+  assert.equal(
+    aligned.position.lePayRate.value,
+    0.25,
+    "official content conversion rate must survive when API-only pop is ignored"
+  );
+  assert.equal(
+    aligned.combinedPositionIds.includes(apiOnlyTouchpointId),
+    false,
+    "an API-only pop must not be recorded as a row source without a DOM touchpoint"
+  );
+});
 
 const nestedSevenEntries = [];
 for (let innerIndex = 0; innerIndex < 7; innerIndex++) {

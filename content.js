@@ -814,7 +814,10 @@
       const key = `${String(entry.blockId || "")}:${group}`;
       const canonical = canonicalByBlockAndGroup.get(key);
       if (!canonical) return entry;
-      const touchpoint = policy.mergeTouchpoints ? touchpointByBlockAndGroup.get(key) : null;
+      const hasDomTouchpoint = Number(entry.hierarchy?.level1Touchpoints) > 0;
+      const touchpoint = policy.mergeTouchpoints && hasDomTouchpoint
+        ? touchpointByBlockAndGroup.get(key)
+        : null;
       return {
         ...entry,
         position: combineOfficialContentAndTouchpoint(canonical.position, touchpoint?.position),
