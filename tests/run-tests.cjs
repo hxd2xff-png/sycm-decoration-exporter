@@ -92,7 +92,9 @@ vm.createContext(carouselContext);
 vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), carouselContext);
 const {
   exportableCarouselPositions,
-  alignPopupCarouselMetrics,
+  alignOfficialCarouselMetrics,
+  alignedExportableBlockPositions,
+  isProductIdDetailBlock,
   collectEligibleDomFloors,
   associateMediaHotspots,
   rememberPositionResolution,
@@ -354,7 +356,7 @@ const popupCanonicalEntries = [
   id: `${popupCarouselBlockId}_${entry.id.slice(6)}`,
   blockId: popupCarouselBlockId
 }));
-const popupAlignedRows = alignPopupCarouselMetrics(
+const popupAlignedRows = alignOfficialCarouselMetrics(
   popupCarouselCombined,
   [...popupCarouselEntries, ...popupCanonicalEntries]
 );
@@ -370,14 +372,14 @@ assert.equal(
 const ordinaryCarouselCombined = exportableCarouselPositions(
   popupCarouselEntries.filter((entry) => !entry.id.endsWith("kpdiy0video"))
 );
-const ordinaryAlignedRows = alignPopupCarouselMetrics(
+const ordinaryAlignedRows = alignOfficialCarouselMetrics(
   ordinaryCarouselCombined,
   popupCanonicalEntries
 );
 assert.equal(
   ordinaryAlignedRows[0].position.clickUv.value,
-  ordinaryCarouselCombined[0].position.clickUv.value,
-  "ordinary carousel without an opening popup must keep its original metrics"
+  101,
+  "ordinary carousel must use the same one-to-one official aggregate rule"
 );
 const standaloneTouchpoint = {
   ...popupCarouselCombined[0],
@@ -385,10 +387,56 @@ const standaloneTouchpoint = {
   hierarchy: { level1Group: 0, ordinaryTouchpointOnly: true }
 };
 assert.equal(
-  alignPopupCarouselMetrics([standaloneTouchpoint], [...popupCarouselEntries, ...popupCanonicalEntries])[0]
+  alignOfficialCarouselMetrics([standaloneTouchpoint], [...popupCarouselEntries, ...popupCanonicalEntries])[0]
     .position.clickUv.value,
   7,
   "standalone touchpoints must not inherit official carousel content metrics"
+);
+const crossBlockCanonical = {
+  ...popupCanonicalEntries[0],
+  id: "module_other_999_lhzlb0",
+  blockId: "module_other_999"
+};
+assert.equal(
+  alignOfficialCarouselMetrics([ordinaryCarouselCombined[0]], [crossBlockCanonical])[0].position.clickUv.value,
+  ordinaryCarouselCombined[0].position.clickUv.value,
+  "official aliases must never cross block boundaries"
+);
+assert.equal(
+  isProductIdDetailBlock({
+    id: "tbshopmod-tbshop_iui_common_render_mod_26157992687",
+    positions: [
+      { id: "tbshopmod-items_rank_26157992687_653190375393" },
+      { id: "tbshopmod-items_rank_26157992687_1070261907309" }
+    ]
+  }),
+  true,
+  "a module whose page rows are item-rank product IDs must be excluded entirely"
+);
+assert.equal(
+  isProductIdDetailBlock({
+    id: "tbshopmod-items_rank_26157992687",
+    positions: [{ id: "tbshopmod-items_rank_26157992687_0" }]
+  }),
+  false,
+  "an official aggregate _0 is not a page product-ID detail row"
+);
+assert.equal(
+  isProductIdDetailBlock({
+    id: popupCarouselBlockId,
+    positions: popupCarouselEntries
+  }),
+  false,
+  "numeric carousel suffixes must not be mistaken for product IDs"
+);
+const alignedConsumerRows = alignedExportableBlockPositions(
+  { id: popupCarouselBlockId, positions: popupCarouselEntries },
+  { positions: popupCanonicalEntries }
+);
+assert.equal(
+  alignedConsumerRows[0].position.clickUv.value,
+  101,
+  "page badges and diagnostic module details must consume the same aligned rows as Excel"
 );
 
 const nestedSevenEntries = [];
@@ -728,7 +776,11 @@ assert.ok(model.validateRows(invalid).some((message) => message.includes("点击
 
 const popupSource = fs.readFileSync(path.join(root, "popup.js"), "utf8");
 const contentSource = fs.readFileSync(path.join(root, "content.js"), "utf8");
-assert.match(contentSource, /alignPopupCarouselMetrics\([\s\S]*blockEntry\.positions[\s\S]*registry\.positions/, "popup carousel must consume official aggregate positions");
+assert.match(contentSource, /alignedExportableBlockPositions[\s\S]*blockEntry\?\.positions[\s\S]*registry\.positions/, "all carousel consumers must use same-block official aggregate positions");
+assert.match(contentSource, /excludedProductDetailModules/, "diagnostics must record product-ID-detail modules excluded from Excel");
+assert.match(contentSource, /moduleMetricComparisons/, "diagnostics must compare every page module with official module metrics");
+assert.match(contentSource, /missingOfficialBlockMetrics/, "module diagnostics must distinguish missing official block metrics");
+assert.match(contentSource, /renderDiagnosticMetric[\s\S]*alignedExportableBlockPositions/, "page metric badges must use aligned official metrics");
 const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8");
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
@@ -764,9 +816,9 @@ assert.match(contentSource, /buildDiagnosticRegistry/, "页面预览与 Excel �
 assert.match(contentSource, /matchedBlocks/, "必须记录页面匹配的大模块数量");
 assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子模块数量");
 assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
-assert.match(contentSource, /exportableCarouselPositions\(blockEntry\.positions, policy\)/, "页面子模块必须按当前口径合并对应触点并过滤非内容控件");
+assert.match(contentSource, /alignedExportableBlockPositions\(blockEntry, registry, policy\)/, "页面子模块必须按当前口径合并触点并采用同模块官方指标");
 assert.match(contentSource, /inferMissingPositionZeros/, "接口缺失指标只能在模块总量可证明时推断为零");
-assert.match(contentSource, /exportableCarouselPositions\(entry\.positions, activeCarouselPolicy\)/, "每个页面大模块的页面角标和Excel必须共用归一化后的轮播解析结果");
+assert.match(contentSource, /alignedExportableBlockPositions\(entry, registry, activeCarouselPolicy\)/, "每个页面大模块的页面角标和Excel必须共用官方对齐后的轮播解析结果");
 assert.match(contentSource, /nextCarouselSortIndex/, "普通和二级轮播必须共用稳定的页面轮播顺序键");
 assert.match(contentSource, /\[\.\.\.groups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "一级轮播必须按页面内部编号升序排列");
 assert.match(contentSource, /\[\.\.\.innerGroups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "二级轮播必须按一级内的二级编号升序排列");
