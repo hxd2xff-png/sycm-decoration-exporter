@@ -605,6 +605,37 @@ assert.deepEqual(
   [50, 11, 12, 172],
   "两个选项都关闭时必须只输出三条轮播内容及独立开屏弹窗"
 );
+const videoBlockWithEmptySecondDomTouchpoint = {
+  ...dynamicVideoCarouselBlock,
+  positions: [
+    ...dynamicVideoCarouselBlock.positions,
+    {
+      id: `${popupCarouselBlockId}_pop1`,
+      blockId: popupCarouselBlockId,
+      index: 3,
+      matched: true,
+      pageLogicalNode: true,
+      position: null
+    }
+  ]
+};
+const rowsWithHydratedSecondTouchpoint = (policy) => alignedExportableBlockPositions(
+  videoBlockWithEmptySecondDomTouchpoint,
+  dynamicVideoCarouselRegistry,
+  policy
+);
+assert.deepEqual(
+  Array.from(rowsWithHydratedSecondTouchpoint({ mergeTouchpoints: true, standaloneTouchpoints: true }),
+    (entry) => entry.position?.clickUv?.value),
+  [56, 17, 18, 172],
+  "a DOM-confirmed pop1 placeholder without metrics must hydrate from the same-block API entry before merging"
+);
+assert.deepEqual(
+  Array.from(rowsWithHydratedSecondTouchpoint({ mergeTouchpoints: false, standaloneTouchpoints: true }),
+    (entry) => entry.position?.clickUv?.value),
+  [6, 50, 6, 11, 6, 12, 172],
+  "a hydrated pop1 must remain visible when ordinary touchpoints are standalone"
+);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],

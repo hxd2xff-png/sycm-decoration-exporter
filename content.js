@@ -886,9 +886,20 @@
       const match = positionSuffix(entry).match(/^pop(\d+)$/i);
       if (match && entry?.position) apiTouchpoints.set(Number(match[1]), entry);
     });
+    const hydratedPagePositions = pagePositions.map((entry) => {
+      const match = positionSuffix(entry).match(/^pop(\d+)$/i);
+      const apiEntry = match ? apiTouchpoints.get(Number(match[1])) : null;
+      if (!match || entry?.position || !apiEntry) return entry;
+      return {
+        ...entry,
+        position: apiEntry.position,
+        matched: entry.matched || apiEntry.matched,
+        hydratedFromSameBlockApi: true
+      };
+    });
     const knownGroups = [...apiTouchpoints.keys()].sort((a, b) => String(b).length - String(a).length || b - a);
     const contentGroups = new Set();
-    pagePositions.forEach((entry) => {
+    hydratedPagePositions.forEach((entry) => {
       const suffix = positionSuffix(entry);
       let match = suffix.match(/^lhzlb(\d+)$/i);
       if (match) {
@@ -900,7 +911,7 @@
       const group = knownGroups.find((index) => match[1].startsWith(String(index)));
       if (group != null) contentGroups.add(group);
     });
-    if (!contentGroups.size) return pagePositions;
+    if (!contentGroups.size) return hydratedPagePositions;
     const existingGroups = new Set(pageTouchpoints.map((entry) =>
       Number(positionSuffix(entry).match(/^pop(\d+)$/i)?.[1])
     ));
@@ -910,7 +921,7 @@
         ...apiTouchpoints.get(group),
         restoredFromDomConfirmedCarousel: true
       }));
-    return restored.length ? [...pagePositions, ...restored] : pagePositions;
+    return restored.length ? [...hydratedPagePositions, ...restored] : hydratedPagePositions;
   };
   const alignedExportableBlockPositions = (
     blockEntry,
