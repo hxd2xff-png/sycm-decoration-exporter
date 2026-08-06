@@ -757,6 +757,45 @@
     if (/^close$/i.test(suffix)) return false;
     return true;
     });
+  const popupPositionSuffix = (entry) => String(entry?.id || "").split("_").pop() || "";
+  const isOpeningPopupEntry = (entry) =>
+    /^(?:kp|tc)diy\d*(?:video|image|img)?$/i.test(popupPositionSuffix(entry));
+  const alignPopupCarouselMetrics = (pageEntries = [], availableEntries = []) => {
+    const popupBlockIds = new Set(
+      availableEntries.filter(isOpeningPopupEntry).map((entry) => String(entry.blockId || ""))
+    );
+    if (!popupBlockIds.size) return pageEntries;
+    const canonicalByBlockAndGroup = new Map();
+    availableEntries.forEach((entry) => {
+      const match = popupPositionSuffix(entry).match(/^lhzlb(\d+)$/i);
+      const blockId = String(entry?.blockId || "");
+      if (!match || !popupBlockIds.has(blockId) || !entry?.position) return;
+      canonicalByBlockAndGroup.set(`${blockId}:${Number(match[1])}`, entry);
+    });
+    return pageEntries.map((entry) => {
+      const group = entry?.hierarchy?.level1Group;
+      if (
+        !Number.isInteger(group) ||
+        entry.hierarchy?.level1TouchpointOnly ||
+        entry.hierarchy?.ordinaryTouchpointOnly ||
+        entry.hierarchy?.level2Group != null
+      ) return entry;
+      const canonical = canonicalByBlockAndGroup.get(`${String(entry.blockId || "")}:${group}`);
+      if (!canonical) return entry;
+      return {
+        ...entry,
+        position: canonical.position,
+        matched: true,
+        warningCode: "",
+        warning: "",
+        combinedPositionIds: [...new Set([
+          ...(entry.combinedPositionIds || [entry.id]).filter(Boolean),
+          canonical.id
+        ])],
+        hierarchy: { ...(entry.hierarchy || {}), officialAggregateAligned: true }
+      };
+    });
+  };
   const inferMissingPositionZeros = (
     entries = [],
     block = null,
@@ -822,6 +861,7 @@
     globalThis.__SYCM_CAROUSEL_TEST__ = {
       combineCarouselPositions,
       exportableCarouselPositions,
+      alignPopupCarouselMetrics,
       inferMissingPositionZeros,
       floorCandidateStatus,
       collectEligibleDomFloors,
@@ -850,11 +890,28 @@
     const rows = [];
     registry.visibleBlocks.forEach((blockEntry) => {
       const { block, index: blockIndex, structureName } = blockEntry;
+      const availableBlockPositions = [
+        ...blockEntry.positions,
+        ...(registry.positions || []).filter((entry) => entry.blockId === blockEntry.id)
+      ];
+      const alignedCarouselRows = alignPopupCarouselMetrics(
+        exportableCarouselPositions(blockEntry.positions, policy),
+        availableBlockPositions
+      );
+      const alignedOfficialIds = new Set(
+        alignedCarouselRows
+          .filter((entry) => entry.hierarchy?.officialAggregateAligned)
+          .flatMap((entry) => entry.combinedPositionIds || [])
+      );
+      if (alignedOfficialIds.size) {
+        registry.unmatchedApiPositionIds = (registry.unmatchedApiPositionIds || [])
+          .filter((id) => !alignedOfficialIds.has(id));
+      }
       const hasUnmatchedApiPositions = (registry.unmatchedApiPositionIds || []).some((id) =>
         id === blockEntry.id || id.startsWith(`${blockEntry.id}_`)
       );
       const children = inferMissingPositionZeros(
-        exportableCarouselPositions(blockEntry.positions, policy),
+        alignedCarouselRows,
         block,
         { hasUnmatchedApiPositions }
       );

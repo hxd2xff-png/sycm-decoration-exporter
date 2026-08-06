@@ -92,6 +92,7 @@ vm.createContext(carouselContext);
 vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), carouselContext);
 const {
   exportableCarouselPositions,
+  alignPopupCarouselMetrics,
   collectEligibleDomFloors,
   associateMediaHotspots,
   rememberPositionResolution,
@@ -325,6 +326,71 @@ assert.equal(
   "",
   "无法对应真实页面模块的浮层不得进入业务模块"
 );
+const popupCarouselBlockId = "module_popup_26158011349";
+const popupCarouselEntries = [
+  carouselEntry("pop0", 1, 0),
+  carouselEntry("lb00video", 2, 1),
+  carouselEntry("lb01", 3, 2),
+  carouselEntry("pop1", 4, 3),
+  carouselEntry("lb10video", 5, 4),
+  carouselEntry("lb11", 6, 5),
+  {
+    id: `${popupCarouselBlockId}_kpdiy0video`, blockId: popupCarouselBlockId,
+    index: 6, matched: true, position: null
+  }
+].map((entry) => ({
+  ...entry,
+  id: entry.id.startsWith("block_")
+    ? `${popupCarouselBlockId}_${entry.id.slice(6)}`
+    : entry.id,
+  blockId: popupCarouselBlockId
+}));
+const popupCarouselCombined = exportableCarouselPositions(popupCarouselEntries);
+const popupCanonicalEntries = [
+  carouselEntry("lhzlb0", 101, 20),
+  carouselEntry("lhzlb1", 202, 21)
+].map((entry) => ({
+  ...entry,
+  id: `${popupCarouselBlockId}_${entry.id.slice(6)}`,
+  blockId: popupCarouselBlockId
+}));
+const popupAlignedRows = alignPopupCarouselMetrics(
+  popupCarouselCombined,
+  [...popupCarouselEntries, ...popupCanonicalEntries]
+);
+assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
+assert.equal(popupAlignedRows[0].position.clickUv.value, 101, "popup carousel group 0 must use lhzlb0 metrics");
+assert.equal(popupAlignedRows[1].position.clickUv.value, 202, "popup carousel group 1 must use lhzlb1 metrics");
+assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
+assert.equal(
+  popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
+  true,
+  "official aggregate ID must be recorded as a source of the page carousel row"
+);
+const ordinaryCarouselCombined = exportableCarouselPositions(
+  popupCarouselEntries.filter((entry) => !entry.id.endsWith("kpdiy0video"))
+);
+const ordinaryAlignedRows = alignPopupCarouselMetrics(
+  ordinaryCarouselCombined,
+  popupCanonicalEntries
+);
+assert.equal(
+  ordinaryAlignedRows[0].position.clickUv.value,
+  ordinaryCarouselCombined[0].position.clickUv.value,
+  "ordinary carousel without an opening popup must keep its original metrics"
+);
+const standaloneTouchpoint = {
+  ...popupCarouselCombined[0],
+  position: { clickUv: { value: 7 } },
+  hierarchy: { level1Group: 0, ordinaryTouchpointOnly: true }
+};
+assert.equal(
+  alignPopupCarouselMetrics([standaloneTouchpoint], [...popupCarouselEntries, ...popupCanonicalEntries])[0]
+    .position.clickUv.value,
+  7,
+  "standalone touchpoints must not inherit official carousel content metrics"
+);
+
 const nestedSevenEntries = [];
 for (let innerIndex = 0; innerIndex < 7; innerIndex++) {
   if (innerIndex < 6) {
@@ -662,6 +728,7 @@ assert.ok(model.validateRows(invalid).some((message) => message.includes("点击
 
 const popupSource = fs.readFileSync(path.join(root, "popup.js"), "utf8");
 const contentSource = fs.readFileSync(path.join(root, "content.js"), "utf8");
+assert.match(contentSource, /alignPopupCarouselMetrics\([\s\S]*blockEntry\.positions[\s\S]*registry\.positions/, "popup carousel must consume official aggregate positions");
 const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8");
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
