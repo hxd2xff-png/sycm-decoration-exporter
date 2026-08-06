@@ -792,6 +792,12 @@
     const policy = SycmCarouselPolicy.normalize(requestedPolicy);
     const canonicalByBlockAndGroup = new Map();
     const touchpointByBlockAndGroup = new Map();
+    const domConfirmedTouchpointBlocks = new Set(
+      pageEntries
+        .filter((entry) => Number(entry?.hierarchy?.level1Touchpoints) > 0)
+        .map((entry) => String(entry.blockId || ""))
+        .filter(Boolean)
+    );
     availableEntries.forEach((entry) => {
       const match = positionSuffix(entry).match(/^lhzlb(\d+)$/i);
       const blockId = String(entry?.blockId || "");
@@ -801,6 +807,7 @@
       const touchpointMatch = positionSuffix(entry).match(/^pop(\d+)$/i);
       if (touchpointMatch && blockId && entry?.position) {
         touchpointByBlockAndGroup.set(`${blockId}:${Number(touchpointMatch[1])}`, entry);
+        if (entry.pageLogicalNode) domConfirmedTouchpointBlocks.add(blockId);
       }
     });
     return pageEntries.map((entry) => {
@@ -815,7 +822,31 @@
       const hasPageDetailedContent = (entry.combinedPositionIds || [entry.id]).some((id) =>
         /^lb(?!two)/i.test(String(id || "").split("_").pop() || "")
       );
-      if (hasPageDetailedContent) return entry;
+      if (hasPageDetailedContent) {
+        const alreadyIncludesTouchpoint = Number(entry.hierarchy?.level1Touchpoints) > 0 ||
+          (entry.combinedPositionIds || []).some((id) =>
+            new RegExp(`_pop${group}$`, "i").test(String(id || ""))
+          );
+        const moduleTouchpoint = policy.mergeTouchpoints &&
+          !alreadyIncludesTouchpoint &&
+          domConfirmedTouchpointBlocks.has(String(entry.blockId || ""))
+          ? touchpointByBlockAndGroup.get(key)
+          : null;
+        if (!moduleTouchpoint) return entry;
+        return {
+          ...entry,
+          position: combineOfficialContentAndTouchpoint(entry.position, moduleTouchpoint.position),
+          combinedPositionIds: [...new Set([
+            ...(entry.combinedPositionIds || [entry.id]).filter(Boolean),
+            moduleTouchpoint.id
+          ])],
+          hierarchy: {
+            ...(entry.hierarchy || {}),
+            level1Touchpoints: 1,
+            moduleTouchpointAligned: true
+          }
+        };
+      }
       const canonical = canonicalByBlockAndGroup.get(key);
       if (!canonical) return entry;
       const hasDomTouchpoint = Number(entry.hierarchy?.level1Touchpoints) > 0;

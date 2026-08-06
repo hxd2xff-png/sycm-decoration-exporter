@@ -519,6 +519,41 @@ assert.deepEqual(
   [50, 11, 20, 172],
   "目标模块必须保持外部页面 DOM 的 50/11/20，并让独立弹窗稳定为 172"
 );
+const mixedDynamicCarouselRows = [
+  {
+    ...targetDomDetailedEntries[0],
+    combinedPositionIds: [`${popupCarouselBlockId}_lb02`],
+    hierarchy: { level1Group: 0, level1Touchpoints: 0 }
+  },
+  {
+    ...targetDomDetailedEntries[1],
+    combinedPositionIds: [`${popupCarouselBlockId}_lb13`],
+    hierarchy: { level1Group: 1, level1Touchpoints: 0 }
+  },
+  {
+    ...targetDomDetailedEntries[2],
+    position: { clickUv: { value: 18 } },
+    combinedPositionIds: [`${popupCarouselBlockId}_pop2`, `${popupCarouselBlockId}_lb22`],
+    hierarchy: { level1Group: 2, level1Touchpoints: 1 }
+  }
+];
+const mixedDynamicSources = [
+  ...mixedDynamicCarouselRows,
+  ...[0, 1, 2].map((group) => ({
+    id: `${popupCarouselBlockId}_pop${group}`,
+    blockId: popupCarouselBlockId,
+    matched: true,
+    position: { clickUv: { value: 6 } }
+  }))
+];
+assert.deepEqual(
+  Array.from(
+    alignOfficialCarouselMetrics(mixedDynamicCarouselRows, mixedDynamicSources),
+    (entry) => entry.position?.clickUv?.value
+  ),
+  [56, 17, 18],
+  "同一有触点轮播模块必须统一合并所有组，不能只合并当前 DOM 可见的第三组"
+);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],
