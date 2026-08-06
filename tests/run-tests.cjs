@@ -554,6 +554,57 @@ assert.deepEqual(
   [56, 17, 18],
   "同一有触点轮播模块必须统一合并所有组，不能只合并当前 DOM 可见的第三组"
 );
+const dynamicVideoCarouselBlock = {
+  id: popupCarouselBlockId,
+  positions: [
+    targetDomDetailedEntries[0],
+    targetDomDetailedEntries[1],
+    { ...targetDomDetailedEntries[2], position: { clickUv: { value: 12 } } },
+    targetDomDetailedEntries[3],
+    {
+      id: `${popupCarouselBlockId}_pop2`,
+      blockId: popupCarouselBlockId,
+      index: 4,
+      matched: true,
+      pageLogicalNode: true,
+      position: { clickUv: { value: 6 } }
+    }
+  ]
+};
+const dynamicVideoCarouselRegistry = {
+  positions: [0, 1, 2].map((group) => ({
+    id: `${popupCarouselBlockId}_pop${group}`,
+    blockId: popupCarouselBlockId,
+    matched: true,
+    position: { clickUv: { value: 6 } }
+  }))
+};
+const dynamicVideoRowsFor = (policy) => alignedExportableBlockPositions(
+  dynamicVideoCarouselBlock,
+  dynamicVideoCarouselRegistry,
+  policy
+);
+assert.deepEqual(
+  Array.from(dynamicVideoRowsFor({ mergeTouchpoints: true, standaloneTouchpoints: true }),
+    (entry) => entry.position?.clickUv?.value),
+  [56, 17, 18, 172],
+  "默认口径必须输出内容1+触点1、内容2+触点2、内容3+触点3、独立开屏弹窗"
+);
+const standaloneDynamicVideoRows = dynamicVideoRowsFor({
+  mergeTouchpoints: false,
+  standaloneTouchpoints: true
+});
+assert.deepEqual(
+  Array.from(standaloneDynamicVideoRows, (entry) => entry.position?.clickUv?.value),
+  [6, 50, 6, 11, 6, 12, 172],
+  "关闭合并且触点单独成行时必须按触点、内容顺序输出三组及独立开屏弹窗"
+);
+assert.deepEqual(
+  Array.from(dynamicVideoRowsFor({ mergeTouchpoints: false, standaloneTouchpoints: false }),
+    (entry) => entry.position?.clickUv?.value),
+  [50, 11, 12, 172],
+  "两个选项都关闭时必须只输出三条轮播内容及独立开屏弹窗"
+);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],
