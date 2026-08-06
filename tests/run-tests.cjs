@@ -974,8 +974,23 @@ assert.doesNotMatch(contentSource, /\^\(close\|tcurl/, "页面主内容 tcurl �
 assert.match(contentSource, /refreshFromCurrentPage/, "每次预览或导出前必须重新获取当前页面诊断数据");
 assert.match(
   contentSource,
-  /const refreshedSnapshot = refreshSnapshot\(activeCarouselPolicy\);\s*renderActiveDiagnosticMetric\(response\);\s*return refreshedSnapshot;/,
+  /const refreshedSnapshot = refreshSnapshot\(activeCarouselPolicy\);\s*renderActiveDiagnosticMetric\(response, snapshotRegistry\);\s*return refreshedSnapshot;/,
   "外部触点口径刷新后必须立即按当前指标重绘页面预览小窗口"
+);
+assert.match(
+  contentSource,
+  /let snapshotRegistry = null;[\s\S]*snapshotRegistry = buildDiagnosticRegistry\(response, domRegistryResolver\);[\s\S]*saveDiagnosticSnapshot\(response, snapshotRegistry, activeCarouselPolicy\)/,
+  "同一次刷新必须只捕获一个 registry 并用于 Excel 快照"
+);
+assert.match(
+  contentSource,
+  /renderActiveDiagnosticMetric\(response, snapshotRegistry\)/,
+  "页面小窗口必须使用与 Excel 快照相同的 registry"
+);
+assert.match(
+  contentSource,
+  /const reportRegistry = snapshotRegistry;/,
+  "诊断清单必须复用当前快照 registry，不能形成第三套动态结果"
 );
 assert.match(contentSource, /SycmPageContext\.contextsMatch\(context, currentDiagnosticPageContext\(\)\)/, "不得把其他页面的缓存数据用于当前页面");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_DATA/, "后台必须支持按当前页面请求地址重新获取诊断数据");

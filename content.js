@@ -1273,7 +1273,11 @@
     if (value == null) return "";
     return ["clickRate", "leOrderRate", "lePayRate"].includes(key) ? `${(value * 100).toFixed(2)}%` : Number(value).toLocaleString("zh-CN");
   };
-  const renderDiagnosticMetric = (response, key) => {
+  const renderDiagnosticMetric = (
+    response,
+    key,
+    registry = buildDiagnosticRegistry(response, domRegistryResolver)
+  ) => {
     document.querySelectorAll(".sycm-export-point,.sycm-export-block").forEach((node) => node.remove());
     document.querySelectorAll(".sycmDecorateDOMPoint").forEach((node) => {
       node.style.setProperty("display", "none", "important");
@@ -1282,7 +1286,6 @@
       node.style.setProperty("display", "none", "important");
     });
     const data = response?.data || {};
-    const registry = buildDiagnosticRegistry(response, domRegistryResolver);
     registry.visibleBlocks
       .flatMap((entry) => alignedExportableBlockPositions(entry, registry, activeCarouselPolicy))
       .forEach((entry) => {
@@ -1346,8 +1349,8 @@
       target.append(frame);
     });
   };
-  const renderActiveDiagnosticMetric = (response) =>
-    renderDiagnosticMetric(response, activeMetricKey);
+  const renderActiveDiagnosticMetric = (response, registry) =>
+    renderDiagnosticMetric(response, activeMetricKey, registry);
   const initSycmDetailPreview = async () => {
     if (location.hostname !== "market.m.taobao.com") return;
     if (contentInstance.detailPreviewInitialized || contentInstance.detailPreviewInitializing ||
@@ -1398,10 +1401,11 @@
       contentInstance.detailPreviewInitialized = true;
       contentInstance.detailPreviewInitializing = false;
       let snapshot = null;
+      let snapshotRegistry = null;
       const refreshSnapshot = (requestedPolicy = activeCarouselPolicy) => {
         activeCarouselPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
-        const registry = buildDiagnosticRegistry(response, domRegistryResolver);
-        snapshot = saveDiagnosticSnapshot(response, registry, activeCarouselPolicy);
+        snapshotRegistry = buildDiagnosticRegistry(response, domRegistryResolver);
+        snapshot = saveDiagnosticSnapshot(response, snapshotRegistry, activeCarouselPolicy);
         return snapshot;
       };
       let initialPageLoad = Promise.resolve(null);
@@ -1439,7 +1443,7 @@
             }
           }
           const refreshedSnapshot = refreshSnapshot(activeCarouselPolicy);
-          renderActiveDiagnosticMetric(response);
+          renderActiveDiagnosticMetric(response, snapshotRegistry);
           return refreshedSnapshot;
         });
         refreshQueue = queuedRefresh.catch(() => {});
@@ -1514,7 +1518,7 @@
           lastPageStability = result;
           refreshSnapshot();
           updateAudit();
-          renderActiveDiagnosticMetric(response);
+          renderActiveDiagnosticMetric(response, snapshotRegistry);
           return result;
         }).catch(() => null);
       }
@@ -1532,7 +1536,7 @@
           activeMetricKey = button.dataset.key;
           bar.querySelectorAll("button[data-key]").forEach((item) => { item.style.background = "#bfbfbf"; });
           button.style.background = "#03a9f4";
-          renderActiveDiagnosticMetric(response);
+          renderActiveDiagnosticMetric(response, snapshotRegistry);
         } else if (button.dataset.action === "table") {
           await refreshFromCurrentPage();
           updateAudit();
@@ -1542,7 +1546,7 @@
         } else if (button.dataset.action === "diagnostic") {
           await refreshFromCurrentPage();
           updateAudit();
-          const reportRegistry = buildDiagnosticRegistry(response, domRegistryResolver);
+          const reportRegistry = snapshotRegistry;
           const report = {
             generatedAt: new Date().toISOString(),
             pageUrl: location.href,
@@ -1589,10 +1593,10 @@
           await refreshFromCurrentPage();
           updateAudit();
           activeMetricKey = event.target.value;
-          renderActiveDiagnosticMetric(response);
+          renderActiveDiagnosticMetric(response, snapshotRegistry);
         }
       });
-      renderActiveDiagnosticMetric(response);
+      renderActiveDiagnosticMetric(response, snapshotRegistry);
     }, 300);
     contentInstance.ownedTimers.add(wait);
   };
