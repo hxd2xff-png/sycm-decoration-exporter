@@ -820,7 +820,7 @@
         : null;
       return {
         ...entry,
-        position: combineOfficialContentAndTouchpoint(canonical.position, touchpoint?.position),
+        position: combineOfficialContentAndTouchpoint(entry.position, canonical.position),
         matched: true,
         warningCode: "",
         warning: "",
@@ -1438,7 +1438,9 @@
               activeDiagnosticContext = currentDiagnosticPageContext(context);
             }
           }
-          return refreshSnapshot(activeCarouselPolicy);
+          const refreshedSnapshot = refreshSnapshot(activeCarouselPolicy);
+          renderActiveDiagnosticMetric(response);
+          return refreshedSnapshot;
         });
         refreshQueue = queuedRefresh.catch(() => {});
         return queuedRefresh;

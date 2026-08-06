@@ -361,8 +361,8 @@ const popupAlignedRows = alignOfficialCarouselMetrics(
   [...popupCarouselEntries, ...popupCanonicalEntries]
 );
 assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
-assert.equal(popupAlignedRows[0].position.clickUv.value, 102, "popup carousel group 0 must merge pop0 into lhzlb0 under default policy");
-assert.equal(popupAlignedRows[1].position.clickUv.value, 206, "popup carousel group 1 must merge pop1 into lhzlb1 under default policy");
+assert.equal(popupAlignedRows[0].position.clickUv.value, 107, "popup carousel group 0 must retain page content before adding lhzlb0 and pop0");
+assert.equal(popupAlignedRows[1].position.clickUv.value, 217, "popup carousel group 1 must retain page content before adding lhzlb1 and pop1");
 assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
 assert.equal(
   popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
@@ -378,8 +378,8 @@ const ordinaryAlignedRows = alignOfficialCarouselMetrics(
 );
 assert.equal(
   ordinaryAlignedRows[0].position.clickUv.value,
-  101,
-  "ordinary carousel must use the same one-to-one official aggregate rule"
+  107,
+  "ordinary carousel must retain page content and use the same official aggregate and touchpoint rule"
 );
 const standaloneTouchpoint = {
   ...popupCarouselCombined[0],
@@ -435,8 +435,8 @@ const alignedConsumerRows = alignedExportableBlockPositions(
 );
 assert.equal(
   alignedConsumerRows[0].position.clickUv.value,
-  102,
-  "default ordinary-carousel policy must add pop0 touchpoint metrics to official lhzlb0 content metrics"
+  107,
+  "default ordinary-carousel policy must retain page components before adding official lhzlb0 and pop0 metrics"
 );
 const standaloneAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -451,8 +451,8 @@ assert.equal(
 assert.equal(
   standaloneAlignedRows.find((entry) => entry.hierarchy?.level1Group === 0 && !entry.hierarchy?.ordinaryTouchpointOnly)
     ?.position.clickUv.value,
-  101,
-  "ordinary content must exclude touchpoint metrics when merge is disabled"
+  106,
+  "ordinary content must retain page components and exclude touchpoint metrics when merge is disabled"
 );
 const ignoredTouchpointAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -464,10 +464,11 @@ assert.equal(
   false,
   "ordinary touchpoints must be omitted when merge and standalone rows are both disabled"
 );
-assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
+assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 106);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const noDomTouchpointRow = {
   ...ordinaryCarouselCombined[0],
+  position: { clickUv: { value: 5 } },
   combinedPositionIds: [`${popupCarouselBlockId}_lb00video`],
   hierarchy: {
     ...ordinaryCarouselCombined[0].hierarchy,
@@ -495,7 +496,7 @@ const apiOnlyTouchpointSources = [
   )[0];
   assert.equal(
     aligned.position.clickUv.value,
-    101,
+    106,
     "API-only pop metrics must be ignored when page DOM has no real touchpoint"
   );
   assert.equal(
@@ -948,6 +949,11 @@ assert.match(contentSource, /description: "",\s*itemClickUsers:/, "装修诊断 
 assert.match(contentSource, /if \(\/\^close\$\/i\.test\(suffix\)\) return false;/, "关闭按钮不能占用 Excel 子模块行");
 assert.doesNotMatch(contentSource, /\^\(close\|tcurl/, "页面主内容 tcurl 必须保留，不能与关闭按钮一起过滤");
 assert.match(contentSource, /refreshFromCurrentPage/, "每次预览或导出前必须重新获取当前页面诊断数据");
+assert.match(
+  contentSource,
+  /const refreshedSnapshot = refreshSnapshot\(activeCarouselPolicy\);\s*renderActiveDiagnosticMetric\(response\);\s*return refreshedSnapshot;/,
+  "外部触点口径刷新后必须立即按当前指标重绘页面预览小窗口"
+);
 assert.match(contentSource, /SycmPageContext\.contextsMatch\(context, currentDiagnosticPageContext\(\)\)/, "不得把其他页面的缓存数据用于当前页面");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_DATA/, "后台必须支持按当前页面请求地址重新获取诊断数据");
 assert.match(backgroundSource, /cache: "no-store"/, "动态获取不得复用浏览器缓存响应");
