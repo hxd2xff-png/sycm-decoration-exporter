@@ -1277,6 +1277,27 @@
     if (value == null) return "";
     return ["clickRate", "leOrderRate", "lePayRate"].includes(key) ? `${(value * 100).toFixed(2)}%` : Number(value).toLocaleString("zh-CN");
   };
+  const visibleDomTarget = (node) => {
+    if (!node?.isConnected) return false;
+    const rect = node.getBoundingClientRect?.();
+    return Boolean(rect && rect.width > 0 && rect.height > 0);
+  };
+  const liveTargetForEntry = (entry) => {
+    const ids = [...new Set([
+      ...(entry?.combinedPositionIds || []),
+      entry?.id
+    ].filter(Boolean))];
+    const candidates = ids.flatMap((id) => {
+      try {
+        return [...document.querySelectorAll(`[data-spmd="${CSS.escape(id)}"]`)];
+      } catch (_) {
+        return [];
+      }
+    });
+    return [entry?.target, ...candidates].find(visibleDomTarget) ||
+      candidates.find((node) => node?.isConnected) ||
+      (entry?.target?.isConnected ? entry.target : null);
+  };
   const renderDiagnosticMetric = (
     response,
     key,
@@ -1294,7 +1315,7 @@
       .flatMap((entry) => alignedExportableBlockPositions(entry, registry, activeCarouselPolicy))
       .forEach((entry) => {
       const position = entry.position;
-      const target = entry.target;
+      const target = liveTargetForEntry(entry);
       if (!target) return;
       const sourceTargets = entry.sourceTargets || [target];
       sourceTargets.forEach((node) => node.querySelectorAll(".sycmDecorateDOMPoint")
@@ -1502,6 +1523,38 @@
         moduleList.scrollIntoView({ block: "start" });
         window.scrollBy(0, -toolbarHeight);
       }
+      let rebindTimer = null;
+      const isOwnedPreviewNode = (node) => {
+        if (node?.nodeType !== Node.ELEMENT_NODE) return false;
+        return node.matches?.(
+          ".sycm-export-point,.sycm-export-block,#sycm-decoration-exporter-toolbar,#sycm-decoration-exporter-toolbar-spacer"
+        ) || Boolean(node.closest?.(
+          ".sycm-export-point,.sycm-export-block,#sycm-decoration-exporter-toolbar"
+        ));
+      };
+      const dynamicDomObserver = new MutationObserver((mutations) => {
+        const externalDomChanged = mutations.some((mutation) => {
+          if (isOwnedPreviewNode(mutation.target)) return false;
+          if (mutation.type === "attributes") return true;
+          return [...mutation.addedNodes, ...mutation.removedNodes]
+            .some((node) => !isOwnedPreviewNode(node));
+        });
+        if (!externalDomChanged || !snapshotRegistry) return;
+        clearTimeout(rebindTimer);
+        rebindTimer = setTimeout(() => {
+          renderActiveDiagnosticMetric(response, snapshotRegistry);
+        }, 80);
+      });
+      dynamicDomObserver.observe(moduleList || document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "style"]
+      });
+      contentInstance.addOwnedCleanup(() => {
+        dynamicDomObserver.disconnect();
+        clearTimeout(rebindTimer);
+      });
       const updateAudit = () => {
         if (!snapshot) return;
         const excludedFloorText = snapshot.audit.excludedDomFloors

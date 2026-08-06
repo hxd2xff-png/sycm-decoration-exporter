@@ -1023,6 +1023,22 @@ assert.match(
   /const reportRegistry = snapshotRegistry;/,
   "诊断清单必须复用当前快照 registry，不能形成第三套动态结果"
 );
+assert.match(
+  contentSource,
+  /const liveTargetForEntry = \(entry\) =>[\s\S]*querySelectorAll\(`\[data-spmd="\$\{CSS\.escape\(id\)\}"\]`\)/,
+  "动态轮播切换后必须通过位置 ID 找回当前可见 DOM 节点"
+);
+assert.match(
+  contentSource,
+  /new MutationObserver\(\(mutations\) =>[\s\S]*renderActiveDiagnosticMetric\(response, snapshotRegistry\)/,
+  "外部页面动态 DOM 更新后必须用当前 Excel 快照重新绑定角标"
+);
+assert.match(contentSource, /attributeFilter: \["class", "style"\]/, "轮播仅切换 class/style 时也必须触发角标重绑定");
+assert.match(
+  contentSource,
+  /sycm-export-point|sycm-export-block/,
+  "动态监听必须识别并排除插件自身角标变化"
+);
 assert.match(contentSource, /SycmPageContext\.contextsMatch\(context, currentDiagnosticPageContext\(\)\)/, "不得把其他页面的缓存数据用于当前页面");
 assert.match(backgroundSource, /REFRESH_DIAGNOSTIC_DATA/, "后台必须支持按当前页面请求地址重新获取诊断数据");
 assert.match(backgroundSource, /cache: "no-store"/, "动态获取不得复用浏览器缓存响应");
