@@ -16,7 +16,7 @@ const ensurePageBridge = async (tabId) => {
       world: "ISOLATED",
       files: [
         "vendor/jszip.min.js", "shared/data-model.js", "shared/carousel-policy.js",
-        "shared/page-context.js", "shared/page-structure.js", "xlsx-export.js", "content.js"
+        "shared/page-context.js", "shared/page-structure.js", "shared/tools-compat.js", "xlsx-export.js", "content.js"
       ]
     });
     try {

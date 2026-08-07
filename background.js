@@ -50,6 +50,23 @@ const tabMatchesDiagnosticContext = (tab, expected) => new Promise((resolve) => 
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "TOOLS_PAGE_EVENT") {
+    sendResponse({ ok: true, accepted: false, reason: "仅保留页面事件兼容桥，不执行账号写入或远程操作" });
+    return;
+  }
+  if (message?.type === "GET_TOOLS_COOKIES") {
+    const url = message.url || sender?.tab?.url;
+    if (!url) { sendResponse({ ok: false, error: "missing url" }); return; }
+    chrome.cookies.getAll({ url }, (cookies) => {
+      const error = chrome.runtime.lastError?.message;
+      sendResponse(error ? { ok: false, error } : {
+        ok: true,
+        cookies: (cookies || []).map(({ name, value, domain, path, secure, httpOnly, expirationDate }) =>
+          ({ name, value, domain, path, secure, httpOnly, expirationDate }))
+      });
+    });
+    return true;
+  }
   if (message?.type === "REFRESH_DIAGNOSTIC_DATA" && message.requestUrl) {
     fetchDiagnostic(message.requestUrl).then(sendResponse);
     return true;
@@ -82,9 +99,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       chrome.tabs.sendMessage(tab.id, {
-        type: "REFRESH_DIAGNOSTIC_SNAPSHOT",
-        carouselPolicy: message.carouselPolicy,
-        pageContext: message.pageContext || null
+         type: "REFRESH_DIAGNOSTIC_SNAPSHOT",
+         carouselPolicy: message.carouselPolicy,
+         multiHotspotBlockIds: message.multiHotspotBlockIds,
+         pageContext: message.pageContext || null
       }, (result) => {
         const error = chrome.runtime.lastError?.message;
         sendResponse(error ? { ok: false, error } : (result || { ok: false, error: "页面未返回数据" }));

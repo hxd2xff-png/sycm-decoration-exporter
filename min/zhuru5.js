@@ -1,0 +1,1 @@
+var miniPostEvent = document.createEvent('Event');miniPostEvent.initEvent('miniPostListEvent', true, true);

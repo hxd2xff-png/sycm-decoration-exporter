@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_VERSION = "2.6.19";
+  const CONTENT_VERSION = "2.6.23";
   const TOOLBAR_ID = "sycm-decoration-exporter-toolbar";
   const SPACER_ID = "sycm-decoration-exporter-toolbar-spacer";
   const ENTRY_BUTTON_ID = "sycm-decoration-exporter-entry";
@@ -55,6 +55,38 @@
   let lastPageStability = null;
   let activeCarouselPolicy = SycmCarouselPolicy.normalize(SycmCarouselPolicy.DEFAULT);
   let activeMetricKey = "clickCnt";
+  const multiHotspotBlockIds = new Set();
+  const multiHotspotPageId = String(globalThis.location?.href || "").match(/[?&]pageId=([^&#]+)/)?.[1] || "current";
+  const multiHotspotStorageKey = `sycmMultiHotspotBlocks:${multiHotspotPageId}`;
+  const multiHotspotBlockKey = (blockEntry) => String(blockEntry?.wid || blockEntry?.id || "");
+  if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    chrome.storage.local.get(multiHotspotStorageKey, (stored) => {
+      (stored?.[multiHotspotStorageKey] || []).forEach((id) => multiHotspotBlockIds.add(String(id)));
+      if (sycmDiagnosticData) renderActiveDiagnosticMetric?.(sycmDiagnosticData);
+    });
+  }
+  let toolsPageGlobals = null;
+  globalThis.addEventListener?.("message", (event) => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.source === "SYCM_TOOLS_PAGE_BRIDGE" && event.data.type === "TOOLS_PAGE_GLOBALS") {
+      toolsPageGlobals = event.data.payload || null;
+    }
+  });
+  const collectToolsPageData = async () => {
+    const local = globalThis.SycmToolsCompat?.readToolsPageGlobals?.(document) || { cookie: document.cookie || "" };
+    const result = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "GET_TOOLS_COOKIES", url: location.href }, (response) => {
+        void chrome.runtime.lastError;
+        resolve(response?.ok ? response : null);
+      });
+    });
+    return {
+      ...local,
+      ...(toolsPageGlobals || {}),
+      cookie: local.cookie || "",
+      cookies: result?.cookies || []
+    };
+  };
 
   const getText = (root, selectors) => {
     for (const selector of selectors) {
@@ -395,7 +427,9 @@
     return "";
   };
   const isHotspotEntry = (entry) => {
+    const fullId = String(entry?.id || "");
     const suffix = positionSuffix(entry);
+    if (/(?:^|_)(?:tcrq|rq\d*|hot(?:spot|area)?\d*|clickarea\d*|touchpoint\d*)(?:_|$)/i.test(fullId)) return true;
     if (/^(?:tcrq|rq\d*|hot(?:spot|area)?\d*|clickarea\d*|touchpoint\d*)$/i.test(suffix)) return true;
     const tag = String(entry?.target?.tagName || "").toLowerCase();
     const role = entry?.target?.getAttribute?.("role") || "";
@@ -428,7 +462,7 @@
     const consumed = new Set();
     const output = [];
     source.forEach((media) => {
-      if (consumed.has(media) || !mediaContentName(media)) return;
+      if (consumed.has(media)) return;
       const candidates = source
         .filter((candidate) =>
           candidate !== media &&
@@ -440,30 +474,37 @@
         .map((candidate) => ({ candidate, overlap: overlapRatio(media, candidate) }))
         .filter(({ overlap }) => overlap >= 0.72)
         .sort((a, b) => b.overlap - a.overlap || a.candidate.index - b.candidate.index);
-      const hotspot = candidates[0]?.candidate;
-      if (!hotspot) return;
+      if (!candidates.length || (!mediaContentName(media) && candidates.length < 2)) return;
       consumed.add(media);
-      consumed.add(hotspot);
-      const position = { ...(media.position || {}) };
-      ASSOCIATED_METRIC_KEYS.forEach((key) => {
-        if (metricValue(hotspot.position, key, /Rate$/.test(key)) != null) {
-          position[key] = hotspot.position[key];
-        }
-      });
-      output.push({
-        ...media,
-        index: Math.min(media.index, hotspot.index),
-        position,
-        matched: media.matched || hotspot.matched,
-        warningCode: hotspot.warningCode || "",
-        warning: hotspot.warning || "",
-        itemName: mediaContentName(media) || media.itemName,
-        combinedPositionIds: [media.id, hotspot.id],
-        sourceTargets: [
-          ...(media.targets?.length ? media.targets : [media.target]),
-          ...(hotspot.targets?.length ? hotspot.targets : [hotspot.target])
-        ].filter(Boolean),
-        hierarchy: { ...(media.hierarchy || {}), mediaHotspotAssociated: true }
+      candidates.forEach(({ candidate }, hotspotIndex) => {
+        consumed.add(candidate);
+        const position = { ...(media.position || {}) };
+        ASSOCIATED_METRIC_KEYS.forEach((key) => {
+          if (metricValue(candidate.position, key, /Rate$/.test(key)) != null) {
+            position[key] = candidate.position[key];
+          }
+        });
+        output.push({
+          ...media,
+          id: candidates.length > 1 ? `${media.id}__hotspot${hotspotIndex + 1}` : media.id,
+          index: Math.min(media.index, candidate.index),
+          position,
+          matched: media.matched || candidate.matched,
+          warningCode: candidate.warningCode || "",
+          warning: candidate.warning || "",
+          itemName: mediaContentName(media) || media.itemName,
+          combinedPositionIds: [media.id, candidate.id],
+          sourceTargets: [
+            ...(media.targets?.length ? media.targets : [media.target]),
+            ...(candidate.targets?.length ? candidate.targets : [candidate.target])
+          ].filter(Boolean),
+          hierarchy: {
+            ...(media.hierarchy || {}),
+            mediaHotspotAssociated: true,
+            mediaHotspotCount: candidates.length,
+            mediaHotspotIndex: hotspotIndex
+          }
+        });
       });
     });
     source.forEach((entry) => {
@@ -473,6 +514,7 @@
   };
   const combineCarouselPositions = (entries, requestedPolicy = SycmCarouselPolicy.DEFAULT) => {
     const policy = SycmCarouselPolicy.effective(requestedPolicy);
+    const splitMultiHotspots = Boolean(requestedPolicy?.splitMultiHotspots);
     const groups = new Map();
     const standalone = [];
     const nestedTouchpointIndexes = new Map();
@@ -647,6 +689,26 @@
         [...innerGroups.entries()].sort((a, b) => a[0] - b[0]).forEach(([innerIndex, inner]) => {
           const baseEntry = inner.contents[0] || inner.touchpoints[0];
           if (!baseEntry) return;
+          if (splitMultiHotspots && inner.contents.length > 1) {
+            inner.contents
+              .sort((a, b) => a.index - b.index)
+              .forEach((content, contentOrder) => {
+                combined.push(mergeEntries(
+                  [content],
+                  content,
+                  `二级轮播内容-${index + 1}.${innerIndex + 1}（热区${contentOrder + 1}）`,
+                  {
+                    level1Group: index,
+                    level2Group: innerIndex,
+                    multiHotspot: true,
+                    hotspotIndex: contentOrder,
+                    hotspotCount: inner.contents.length,
+                    sortIndex: nextCarouselSortIndex()
+                  }
+                ));
+              });
+            return;
+          }
           if (!policy.mergeTouchpoints && policy.standaloneTouchpoints) {
             inner.touchpoints
               .sort((a, b) => a.index - b.index)
@@ -732,6 +794,25 @@
         ));
       }
       const contentEntries = group.descendants.map(({ entry }) => entry);
+      if (splitMultiHotspots && contentEntries.length > 1) {
+        contentEntries
+          .sort((a, b) => a.index - b.index)
+          .forEach((content, contentOrder) => {
+            combined.push(mergeEntries(
+              [content],
+              content,
+              `轮播内容-${index + 1}（热区${contentOrder + 1}）`,
+              {
+                level1Group: index,
+                multiHotspot: true,
+                hotspotIndex: contentOrder,
+                hotspotCount: contentEntries.length,
+                sortIndex: nextCarouselSortIndex()
+              }
+            ));
+          });
+        return;
+      }
       const sourceEntries = policy.mergeTouchpoints
         ? [group.topTouchpoint, ...contentEntries]
         : contentEntries;
@@ -757,6 +838,110 @@
     if (/^close$/i.test(suffix)) return false;
     return true;
     });
+  const combineOfficialContentAndTouchpoint = (contentPosition, touchpointPosition) => {
+    if (!touchpointPosition) return contentPosition;
+    const position = { ...(contentPosition || {}) };
+    CAROUSEL_COUNT_KEYS.forEach((key) => {
+      const values = [contentPosition, touchpointPosition]
+        .map((record) => metricValue(record, key))
+        .filter((value) => value != null);
+      if (values.length) position[key] = { value: values.reduce((sum, value) => sum + value, 0) };
+    });
+    const clickRateValues = [contentPosition, touchpointPosition]
+      .map((record) => metricValue(record, "clickRate", true))
+      .filter((value) => value != null);
+    if (clickRateValues.length) {
+      position.clickRate = { value: clickRateValues.reduce((sum, value) => sum + value, 0) };
+    }
+    const clickUv = metricValue(position, "clickUv");
+    const payUsers = metricValue(position, "lePayBuyerCnt");
+    const derivedPayRate = SycmDataModel.deriveConversion(payUsers, clickUv);
+    if (derivedPayRate != null) {
+      position.lePayRate = { value: derivedPayRate };
+    } else {
+      const explicitPayRate = metricValue(contentPosition, "lePayRate", true) ??
+        metricValue(touchpointPosition, "lePayRate", true);
+      if (explicitPayRate != null) position.lePayRate = { value: explicitPayRate };
+    }
+    return position;
+  };
+  const alignOfficialCarouselMetrics = (
+    pageEntries = [],
+    availableEntries = [],
+    requestedPolicy = SycmCarouselPolicy.DEFAULT
+  ) => {
+    const policy = SycmCarouselPolicy.normalize(requestedPolicy);
+    const canonicalByBlockAndGroup = new Map();
+    const touchpointByBlockAndGroup = new Map();
+    availableEntries.forEach((entry) => {
+      const match = positionSuffix(entry).match(/^lhzlb(\d+)$/i);
+      const blockId = String(entry?.blockId || "");
+      if (match && blockId && entry?.position) {
+        canonicalByBlockAndGroup.set(`${blockId}:${Number(match[1])}`, entry);
+      }
+      const touchpointMatch = positionSuffix(entry).match(/^pop(\d+)$/i);
+      if (touchpointMatch && blockId && entry?.position) {
+        touchpointByBlockAndGroup.set(`${blockId}:${Number(touchpointMatch[1])}`, entry);
+      }
+    });
+    return pageEntries.map((entry) => {
+      const group = entry?.hierarchy?.level1Group;
+      if (
+        !Number.isInteger(group) ||
+        entry.hierarchy?.level1TouchpointOnly ||
+        entry.hierarchy?.ordinaryTouchpointOnly ||
+        entry.hierarchy?.multiHotspot ||
+        entry.hierarchy?.level2Group != null
+      ) return entry;
+      const key = `${String(entry.blockId || "")}:${group}`;
+      const canonical = canonicalByBlockAndGroup.get(key);
+      if (!canonical) return entry;
+      const touchpoint = policy.mergeTouchpoints ? touchpointByBlockAndGroup.get(key) : null;
+      return {
+        ...entry,
+        position: combineOfficialContentAndTouchpoint(canonical.position, touchpoint?.position),
+        matched: true,
+        warningCode: "",
+        warning: "",
+        combinedPositionIds: [...new Set([
+          ...(entry.combinedPositionIds || [entry.id]).filter(Boolean),
+          canonical.id,
+          touchpoint?.id
+        ].filter(Boolean))],
+        hierarchy: {
+          ...(entry.hierarchy || {}),
+          officialAggregateAligned: true,
+          officialMetricSourceIds: [canonical.id, touchpoint?.id].filter(Boolean)
+        }
+      };
+    });
+  };
+  const isProductIdDetailPosition = (entry) =>
+    /(?:^|[-_])items_rank_[^_]+_[1-9]\d{7,}$/i.test(String(entry?.id || ""));
+  const isProductIdDetailBlock = (blockEntry) => {
+    const positions = blockEntry?.positions || [];
+    return positions.length > 0 && positions.every(isProductIdDetailPosition);
+  };
+  const alignedExportableBlockPositions = (
+    blockEntry,
+    registry = {},
+    policy = SycmCarouselPolicy.DEFAULT
+  ) => {
+    const blockPolicy = {
+      ...policy,
+      splitMultiHotspots: Boolean(
+        policy?.splitMultiHotspots || multiHotspotBlockIds.has(multiHotspotBlockKey(blockEntry))
+      )
+    };
+    return alignOfficialCarouselMetrics(
+    exportableCarouselPositions(blockEntry?.positions || [], blockPolicy),
+    [
+      ...(blockEntry?.positions || []),
+      ...(registry.positions || []).filter((entry) => entry.blockId === blockEntry?.id)
+    ],
+    blockPolicy
+  );
+  };
   const inferMissingPositionZeros = (
     entries = [],
     block = null,
@@ -822,12 +1007,16 @@
     globalThis.__SYCM_CAROUSEL_TEST__ = {
       combineCarouselPositions,
       exportableCarouselPositions,
+      alignOfficialCarouselMetrics,
+      alignedExportableBlockPositions,
+      isProductIdDetailBlock,
       inferMissingPositionZeros,
       floorCandidateStatus,
       collectEligibleDomFloors,
       associateMediaHotspots,
       rememberPositionResolution,
       inferFloorIdFromPositionId
+      ,multiHotspotBlockIds
     };
     return;
   }
@@ -848,13 +1037,23 @@
     const data = response?.data || {};
     const uv = deepMetric(data, ["uv", "UV", "pageUv", "pageUV", "visitorCount"]);
     const rows = [];
-    registry.visibleBlocks.forEach((blockEntry) => {
+    registry.visibleBlocks.filter((blockEntry) => !isProductIdDetailBlock(blockEntry)).forEach((blockEntry) => {
       const { block, index: blockIndex, structureName } = blockEntry;
+      const alignedCarouselRows = alignedExportableBlockPositions(blockEntry, registry, policy);
+      const alignedOfficialIds = new Set(
+        alignedCarouselRows
+          .filter((entry) => entry.hierarchy?.officialAggregateAligned)
+          .flatMap((entry) => entry.combinedPositionIds || [])
+      );
+      if (alignedOfficialIds.size) {
+        registry.unmatchedApiPositionIds = (registry.unmatchedApiPositionIds || [])
+          .filter((id) => !alignedOfficialIds.has(id));
+      }
       const hasUnmatchedApiPositions = (registry.unmatchedApiPositionIds || []).some((id) =>
         id === blockEntry.id || id.startsWith(`${blockEntry.id}_`)
       );
       const children = inferMissingPositionZeros(
-        exportableCarouselPositions(blockEntry.positions, policy),
+        alignedCarouselRows,
         block,
         { hasUnmatchedApiPositions }
       );
@@ -910,7 +1109,9 @@
           ? `carousel:${positionEntry.hierarchy.level1Group}:${
             positionEntry.hierarchy.level1TouchpointOnly
               ? "touchpoint"
-              : (positionEntry.hierarchy.level2Group ?? "single")
+              : (positionEntry.hierarchy.multiHotspot
+                ? `hotspot:${positionEntry.hierarchy.level2Group ?? "single"}:${positionEntry.hierarchy.hotspotIndex}`
+                : (positionEntry.hierarchy.level2Group ?? "single"))
           }`
           : (positionEntry?.id || "__module");
         const internalPositionId = positionEntry?.id?.startsWith(`${blockEntry.id}_`)
@@ -923,9 +1124,13 @@
               ? `carousel:${positionEntry.hierarchy.level1Group}:ordinary-touchpoint`
               : (positionEntry.hierarchy.level2TouchpointOnly
                 ? `carousel:${positionEntry.hierarchy.level1Group}:level2-touchpoint:${positionEntry.hierarchy.level2Group}`
-                : `carousel:${positionEntry.hierarchy.level1Group}:content:${
-                  positionEntry.hierarchy.level2Group ?? "single"
-                }`)))
+                : (positionEntry.hierarchy.multiHotspot
+                  ? `carousel:${positionEntry.hierarchy.level1Group}:content:${
+                    positionEntry.hierarchy.level2Group ?? "single"
+                  }:hotspot:${positionEntry.hierarchy.hotspotIndex}`
+                  : `carousel:${positionEntry.hierarchy.level1Group}:content:${
+                    positionEntry.hierarchy.level2Group ?? "single"
+                  }`))))
           : internalPositionId;
         const stableBlockId = blockEntry.wid || blockEntry.id;
         normalizedRow.legacyId = normalizedRow.id;
@@ -949,7 +1154,7 @@
     });
     return rows;
   };
-  const saveDiagnosticSnapshot = (
+  const saveDiagnosticSnapshot = async (
     response,
     registry = buildDiagnosticRegistry(response, domRegistryResolver),
     requestedPolicy = activeCarouselPolicy
@@ -958,7 +1163,7 @@
     activeCarouselPolicy = policy;
     const rows = diagnosticRows(response, registry, policy);
     const logicalCarouselRowsByBlock = registry.visibleBlocks.map((entry) => {
-      const exportRows = exportableCarouselPositions(entry.positions, policy);
+      const exportRows = alignedExportableBlockPositions(entry, registry, policy);
       return {
         blockId: entry.id,
         widgetId: entry.wid,
@@ -984,10 +1189,60 @@
       unmatchedApiPositionIds: registry.unmatchedApiPositionIds || [],
       inferredZeroRows: rows.filter((row) => row.inferredZero).length,
       rawIncludedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + entry.positions.length, 0),
-      includedPositions: registry.visibleBlocks.reduce(
+      includedPositions: registry.visibleBlocks.filter((entry) => !isProductIdDetailBlock(entry)).reduce(
         (sum, entry) => sum + exportableCarouselPositions(entry.positions, policy).length,
         0
       ),
+      excludedProductDetailModules: registry.visibleBlocks
+        .filter(isProductIdDetailBlock)
+        .map((entry) => ({
+          blockId: entry.id,
+          widgetId: entry.wid,
+          positionIds: entry.positions.map((position) => position.id),
+          reason: "product-id-detail-module"
+        })),
+      officialMetricAlignments: rows
+        .filter((row) => row.sourcePositionIds?.some((id) => /_lhzlb\d+$/i.test(id)))
+        .map((row) => ({
+          rowId: row.id,
+          blockId: row.sourceBlockId,
+          sourcePositionIds: row.sourcePositionIds,
+          metrics: {
+            itemClickUsers: row.itemClickUsers,
+            itemPayUsers: row.itemPayUsers,
+            itemClickRate: row.itemClickRate,
+            itemPayConversionRate: row.itemPayConversionRate,
+            moduleClickUsers: row.moduleClickUsers,
+            modulePayUsers: row.modulePayUsers,
+            moduleClickRate: row.moduleClickRate,
+            moduleConversionRate: row.moduleConversionRate,
+            moduleGuidePayAmount: row.moduleGuidePayAmount
+          }
+        })),
+      moduleMetricComparisons: registry.visibleBlocks.map((entry) => {
+        const officialPositions = (registry.positions || []).filter((position) =>
+          position.blockId === entry.id
+        );
+        return {
+          blockId: entry.id,
+          widgetId: entry.wid,
+          structureName: entry.structureName,
+          excludedFromExcel: isProductIdDetailBlock(entry),
+          missingOfficialBlockMetrics: Boolean(entry.missingApiData),
+          pagePositionIds: entry.positions.map((position) => position.id),
+          officialPositionIds: officialPositions.map((position) => position.id),
+          unmatchedOfficialPositionIds: (registry.unmatchedApiPositionIds || []).filter((id) =>
+            id === entry.id || id.startsWith(`${entry.id}_`)
+          ),
+          moduleMetrics: {
+            moduleClickUsers: metricValue(entry.block, "clickUv"),
+            modulePayUsers: metricValue(entry.block, "lePayBuyerCnt"),
+            moduleClickRate: metricValue(entry.block, "clickRate", true),
+            moduleConversionRate: metricValue(entry.block, "lePayRate", true),
+            moduleGuidePayAmount: metricValue(entry.block, "lePayAmt")
+          }
+        };
+      }),
       synthesizedNestedCarouselRows: logicalCarouselRowsByBlock.reduce(
         (sum, entry) => sum + entry.synthesizedNestedRows,
         0
@@ -999,6 +1254,7 @@
       excludedDomFloors: registry.excludedDomFloors.length,
       excludedDomFloorIds: registry.excludedDomFloors.map((entry) => entry.id),
       carouselPolicy: policy,
+      multiHotspotBlocks: [...multiHotspotBlockIds],
       excelRows: rows.length,
       duplicateStableRowIds: [...rowIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id)
     };
@@ -1009,7 +1265,10 @@
       pageContext: activeDiagnosticContext || currentDiagnosticPageContext(),
       rows,
       networkRecords: 1,
-      audit
+      audit,
+      ...(globalThis.SycmToolsCompat?.createPageSnapshot?.(await collectToolsPageData(), null) || {
+        toolsPageData: await collectToolsPageData(), toolsSnapshotVersion: 1
+      })
     };
     lastSnapshot = snapshot;
     chrome.storage.local.set({ sycmExportSnapshot: snapshot });
@@ -1123,7 +1382,7 @@
     const data = response?.data || {};
     const registry = buildDiagnosticRegistry(response, domRegistryResolver);
     registry.visibleBlocks
-      .flatMap((entry) => exportableCarouselPositions(entry.positions, activeCarouselPolicy))
+      .flatMap((entry) => alignedExportableBlockPositions(entry, registry, activeCarouselPolicy))
       .forEach((entry) => {
       const position = entry.position;
       const target = entry.target;
@@ -1154,7 +1413,10 @@
       const frame = document.createElement("div");
       frame.className = "sycm-export-block";
       const value = previewMetricText(block, key) || "0";
-      frame.innerHTML = `<span>模块合计[${value}]</span><small style="display:none"> 模块id:${wid}</small>`;
+      const blockEntry = registry.visibleBlocks.find((entry) => entry.id === id);
+      const blockKey = multiHotspotBlockKey(blockEntry || { id, wid });
+      const splitChecked = multiHotspotBlockIds.has(blockKey);
+      frame.innerHTML = `<span>模块合计[${value}]</span><label class="sycm-multi-hotspot-toggle"><input type="checkbox" ${splitChecked ? "checked" : ""}> 多热区是否展示</label><small style="display:none"> 模块id:${wid}</small>`;
       Object.assign(frame.style, {
         position: "absolute", inset: "0", border: "2px solid #03a9f4", boxSizing: "border-box",
         zIndex: "2147483643", pointerEvents: "none"
@@ -1163,6 +1425,21 @@
         position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%)",
         padding: "5px 10px", fontSize: "12px", color: "#000", background: "#fff",
         boxShadow: "0 0 10px #000", whiteSpace: "nowrap"
+      });
+      const toggle = frame.querySelector(".sycm-multi-hotspot-toggle");
+      Object.assign(toggle.style, {
+        position: "absolute", left: "8px", bottom: "8px", padding: "4px 7px",
+        fontSize: "12px", color: "#111", background: "#fff", border: "1px solid #03a9f4",
+        borderRadius: "4px", whiteSpace: "nowrap", pointerEvents: "auto", cursor: "pointer"
+      });
+      toggle.querySelector("input").addEventListener("change", async (event) => {
+        event.stopPropagation();
+        if (event.currentTarget.checked) multiHotspotBlockIds.add(blockKey);
+        else multiHotspotBlockIds.delete(blockKey);
+        chrome.storage.local.set({ [multiHotspotStorageKey]: [...multiHotspotBlockIds] });
+        const refreshedRegistry = buildDiagnosticRegistry(response, domRegistryResolver);
+        await saveDiagnosticSnapshot(response, refreshedRegistry, activeCarouselPolicy);
+        renderDiagnosticMetric(response, key);
       });
       target.append(frame);
     });
@@ -1237,10 +1514,10 @@
       contentInstance.detailPreviewInitialized = true;
       contentInstance.detailPreviewInitializing = false;
       let snapshot = null;
-      const refreshSnapshot = (requestedPolicy = activeCarouselPolicy) => {
+      const refreshSnapshot = async (requestedPolicy = activeCarouselPolicy) => {
         activeCarouselPolicy = SycmCarouselPolicy.normalize(requestedPolicy);
         const registry = buildDiagnosticRegistry(response, domRegistryResolver);
-        snapshot = saveDiagnosticSnapshot(response, registry, activeCarouselPolicy);
+        snapshot = await saveDiagnosticSnapshot(response, registry, activeCarouselPolicy);
         return snapshot;
       };
       let initialPageLoad = Promise.resolve(null);
@@ -1338,8 +1615,7 @@
           : "";
         auditNode.textContent = `大模块 ${snapshot.audit.matchedBlocks}（接口有数据 ${snapshot.audit.apiMatchedBlocks}${excludedFloorText}） · 子模块 ${snapshot.audit.includedPositions}（页面唯一节点 ${snapshot.audit.domPositionCount}，接口定位 ${snapshot.audit.matchedPositions}） · Excel ${snapshot.audit.excelRows} 行`;
       };
-      refreshSnapshot();
-      updateAudit();
+      void refreshSnapshot().then(updateAudit);
       if (globalThis.SycmPageStructure?.waitForStablePage) {
         initialPageLoad = globalThis.SycmPageStructure.waitForStablePage({
           root: document,
@@ -1349,8 +1625,7 @@
           traverse: true
         }).then((result) => {
           lastPageStability = result;
-          refreshSnapshot();
-          updateAudit();
+          void refreshSnapshot().then(updateAudit);
           renderActiveDiagnosticMetric(response);
           return result;
         }).catch(() => null);
@@ -1379,21 +1654,31 @@
         } else if (button.dataset.action === "diagnostic") {
           await refreshFromCurrentPage();
           updateAudit();
+          const reportRegistry = buildDiagnosticRegistry(response, domRegistryResolver);
           const report = {
             generatedAt: new Date().toISOString(),
             pageUrl: location.href,
             audit: snapshot.audit,
-            modules: buildDiagnosticRegistry(response, domRegistryResolver).visibleBlocks.map((entry) => ({
+            modules: reportRegistry.visibleBlocks.map((entry) => ({
               blockId: entry.id,
               widgetId: entry.wid,
               matchedOnPage: entry.matched,
+              excludedFromExcel: isProductIdDetailBlock(entry),
               structureName: entry.structureName,
-              positions: exportableCarouselPositions(entry.positions, activeCarouselPolicy).map((position) => ({
+              positions: alignedExportableBlockPositions(entry, reportRegistry, activeCarouselPolicy).map((position) => ({
                 positionId: position.id,
                 combinedPositionIds: position.combinedPositionIds || [],
                 matchedOnPage: position.matched,
+                officialAggregateAligned: Boolean(position.hierarchy?.officialAggregateAligned),
+                officialMetricSourceIds: position.hierarchy?.officialMetricSourceIds || [],
                 itemName: position.itemName,
-                description: position.description
+                description: position.description,
+                metrics: {
+                  itemClickUsers: metricValue(position.position, "clickUv"),
+                  itemPayUsers: metricValue(position.position, "lePayBuyerCnt"),
+                  itemClickRate: metricValue(position.position, "clickRate", true),
+                  itemPayConversionRate: metricValue(position.position, "lePayRate", true)
+                }
               }))
             }))
           };
@@ -1547,7 +1832,27 @@
     return { boxes: boxes.length };
   };
 
+  document.addEventListener("crxConnectEvent", (event) => {
+    const detail = event.detail || {};
+    if (!detail.funcName) return;
+    chrome.runtime.sendMessage({
+      type: "TOOLS_PAGE_EVENT",
+      funcName: detail.funcName,
+      params: detail.params
+    });
+  });
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (["importcode", "exportcode", "moduleName", "minimoduleName"].includes(message?.pageEvent)) {
+      window.postMessage({
+        popupEvent: {
+          type: message.pageEvent,
+          nameData: message.nameData
+        }
+      }, location.origin);
+      sendResponse({ ok: true, forwarded: message.pageEvent });
+      return;
+    }
     if (message?.type === "GET_DIAGNOSTIC_PAGE_CONTEXT") {
       sendResponse({
         ok: true,
@@ -1566,6 +1871,11 @@
       if (!refreshDiagnosticSnapshot) {
         sendResponse({ ok: false, error: "当前店铺预览尚未完成初始化" });
         return;
+      }
+      if (Array.isArray(message.multiHotspotBlockIds)) {
+        multiHotspotBlockIds.clear();
+        message.multiHotspotBlockIds.forEach((id) => multiHotspotBlockIds.add(String(id)));
+        chrome.storage.local.set({ [multiHotspotStorageKey]: [...multiHotspotBlockIds] });
       }
       const policy = SycmCarouselPolicy.normalize(message.carouselPolicy || activeCarouselPolicy);
       refreshDiagnosticSnapshot(policy)
