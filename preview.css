@@ -82,6 +82,7 @@ tr.difference-removed td { padding: .5rem 1rem; text-align: left; color: #b42318
 @keyframes difference-focus { 0%, 40% { box-shadow: inset 0 0 0 3px #f59e0b; } 100% { box-shadow: none; } }
 td.text { text-align: left; }
 .merged-group-cell { vertical-align: middle; background: #f8fafc; border-bottom: 2px solid #7d91b3; }
+.module-hotspot-toggle { display: flex; align-items: center; gap: 4px; margin-top: 8px; padding: 5px 7px; border: 1px solid #93c5fd; border-radius: 4px; background: #eff6ff; color: #1e3a8a; font-size: 12px; font-weight: 400; white-space: nowrap; cursor: pointer; }
 .merged-module-cell { vertical-align: middle; background: #f8fafc; border-bottom: 2px solid #7d91b3; }
 td input[type="text"] { width: 100%; min-width: 130px; padding: 6px; border: 1px solid #cbd5e1; border-radius: 4px; }
 td input[type="text"]:disabled { color: #334155; border-color: transparent; background: transparent; }

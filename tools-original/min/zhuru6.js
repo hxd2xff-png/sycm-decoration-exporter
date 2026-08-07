@@ -1,0 +1,1 @@
+var newNode = document.getElementById('crx');newNode.innerHTML = JSON.stringify(window.globalInfo);

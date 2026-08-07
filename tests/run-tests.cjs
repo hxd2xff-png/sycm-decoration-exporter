@@ -12,9 +12,30 @@ vm.runInContext(fs.readFileSync(path.join(root, "shared/data-model.js"), "utf8")
 vm.runInContext(fs.readFileSync(path.join(root, "shared/carousel-policy.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "shared/preview-state.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/tools-compat.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(root, "xlsx-export.js"), "utf8"), context);
 
 const model = context.SycmDataModel;
+const toolsCompat = context.SycmToolsCompat;
+const toolsDocument = {
+  cookie: "sid=abc; token=xyz",
+  querySelector(selector) {
+    const values = {
+      ".gmpageinfo": '{"module":1}',
+      "#crx": '{"page":2}',
+      "#crx-info": '{"info":3}',
+      "#detoken": "token-value"
+    };
+    return values[selector] == null ? null : { textContent: values[selector] };
+  }
+};
+assert.deepEqual(JSON.parse(JSON.stringify(toolsCompat.readToolsPageGlobals(toolsDocument))), {
+  pageinfo: { module: 1 }, globalData: { page: 2 }, globalInfo: { info: 3 },
+  tokenValue: "token-value", cookie: "sid=abc; token=xyz"
+});
+assert.deepEqual(JSON.parse(JSON.stringify(toolsCompat.createPageSnapshot({ cookie: "sid=abc" }, { rows: [1] }))), {
+  rows: [1], toolsPageData: { cookie: "sid=abc" }, toolsSnapshotVersion: 1
+});
 const carouselPolicy = context.SycmCarouselPolicy;
 assert.deepEqual(
   Array.from(Object.entries(carouselPolicy.normalize({}))),
@@ -97,9 +118,11 @@ const {
   isProductIdDetailBlock,
   collectEligibleDomFloors,
   associateMediaHotspots,
+  multiHotspotBlockIds,
   rememberPositionResolution,
   inferFloorIdFromPositionId
 } = carouselContext.__SYCM_CAROUSEL_TEST__;
+const splitMultiHotspotPolicy = { ...carouselPolicy.DEFAULT, splitMultiHotspots: true };
 const structureContext = {
   console,
   globalThis: null,
@@ -285,6 +308,27 @@ assert.deepEqual(
   Array.from(associatedMediaRows[0].combinedPositionIds),
   [mediaEntry.id, hotspotEntry.id]
 );
+const secondHotspotEntry = {
+  ...hotspotEntry,
+  id: "20_shop_26142797554_tcrq2",
+  index: 2,
+  target: rectTarget(0, 0, 350, 650),
+  position: { clickUv: { value: 142 }, lePayBuyerCnt: { value: 7 } }
+};
+const multiHotspotRows = associateMediaHotspots([mediaEntry, hotspotEntry, secondHotspotEntry]);
+assert.equal(multiHotspotRows.length, 2, "同一轮播内容包含多个热区时必须分别生成热区行");
+assert.deepEqual(
+  Array.from(multiHotspotRows, (row) => row.position.clickUv.value),
+  [287, 142],
+  "多个热区的点击人数必须分别展示，不能合并成一个数"
+);
+const ordinaryMediaEntry = { ...mediaEntry, id: "20_shop_26142797554_image", position: {} };
+const ordinaryMultiHotspotRows = associateMediaHotspots([
+  ordinaryMediaEntry,
+  { ...hotspotEntry, id: "20_shop_26142797554_tcrq_1", index: 1 },
+  { ...secondHotspotEntry, id: "20_shop_26142797554_tcrq_2", index: 2 }
+]);
+assert.equal(ordinaryMultiHotspotRows.length, 2, "普通图片轮播内容中的多个热区也必须分别展示");
 const separateMediaRows = associateMediaHotspots([
   mediaEntry,
   { ...hotspotEntry, target: rectTarget(500, 0, 100, 100) }
@@ -347,7 +391,10 @@ const popupCarouselEntries = [
     : entry.id,
   blockId: popupCarouselBlockId
 }));
-const popupCarouselCombined = exportableCarouselPositions(popupCarouselEntries);
+const defaultPopupCarouselRows = exportableCarouselPositions(popupCarouselEntries);
+assert.equal(defaultPopupCarouselRows.length, 3, "默认不勾选时多热区必须沿用原合并规则");
+assert.equal(defaultPopupCarouselRows[0].position.clickUv.value, 6, "默认规则必须合并 pop0、lb00video 和 lb01");
+const popupCarouselCombined = exportableCarouselPositions(popupCarouselEntries, splitMultiHotspotPolicy);
 const popupCanonicalEntries = [
   carouselEntry("lhzlb0", 101, 20),
   carouselEntry("lhzlb1", 202, 21)
@@ -361,25 +408,30 @@ const popupAlignedRows = alignOfficialCarouselMetrics(
   [...popupCarouselEntries, ...popupCanonicalEntries]
 );
 assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
-assert.equal(popupAlignedRows[0].position.clickUv.value, 102, "popup carousel group 0 must merge pop0 into lhzlb0 under default policy");
-assert.equal(popupAlignedRows[1].position.clickUv.value, 206, "popup carousel group 1 must merge pop1 into lhzlb1 under default policy");
+assert.deepEqual(
+  Array.from(popupAlignedRows.slice(0, 4), (entry) => entry.position.clickUv.value),
+  [2, 3, 5, 6],
+  "同一轮播内容含多个热区时必须保留各热区原始指标，不能并入 pop 或官方合计"
+);
 assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
 assert.equal(
-  popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
+  popupAlignedRows.slice(0, 4).every((entry) =>
+    entry.combinedPositionIds.length === 1 && !/_pop\d+$/.test(entry.combinedPositionIds[0])),
   true,
-  "official aggregate ID must be recorded as a source of the page carousel row"
+  "多热区行只能保留自身热区 ID，不能记录 pop 或官方合计 ID"
 );
 const ordinaryCarouselCombined = exportableCarouselPositions(
-  popupCarouselEntries.filter((entry) => !entry.id.endsWith("kpdiy0video"))
+  popupCarouselEntries.filter((entry) => !entry.id.endsWith("kpdiy0video")),
+  splitMultiHotspotPolicy
 );
 const ordinaryAlignedRows = alignOfficialCarouselMetrics(
   ordinaryCarouselCombined,
   popupCanonicalEntries
 );
-assert.equal(
-  ordinaryAlignedRows[0].position.clickUv.value,
-  101,
-  "ordinary carousel must use the same one-to-one official aggregate rule"
+assert.deepEqual(
+  Array.from(ordinaryAlignedRows, (entry) => entry.position.clickUv.value),
+  [2, 3, 5, 6],
+  "普通轮播多热区必须逐热区输出"
 );
 const standaloneTouchpoint = {
   ...popupCarouselCombined[0],
@@ -429,14 +481,15 @@ assert.equal(
   false,
   "numeric carousel suffixes must not be mistaken for product IDs"
 );
+multiHotspotBlockIds.add(popupCarouselBlockId);
 const alignedConsumerRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
   { positions: popupCanonicalEntries }
 );
 assert.equal(
   alignedConsumerRows[0].position.clickUv.value,
-  102,
-  "default ordinary-carousel policy must add pop0 touchpoint metrics to official lhzlb0 content metrics"
+  2,
+  "多热区普通轮播不得把 pop0 或官方合计加到第一个热区"
 );
 const standaloneAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -451,8 +504,8 @@ assert.equal(
 assert.equal(
   standaloneAlignedRows.find((entry) => entry.hierarchy?.level1Group === 0 && !entry.hierarchy?.ordinaryTouchpointOnly)
     ?.position.clickUv.value,
-  101,
-  "ordinary content must exclude touchpoint metrics when merge is disabled"
+  2,
+  "多热区普通轮播必须保留第一个热区自身指标"
 );
 const ignoredTouchpointAlignedRows = alignedExportableBlockPositions(
   { id: popupCarouselBlockId, positions: popupCarouselEntries },
@@ -464,11 +517,12 @@ assert.equal(
   false,
   "ordinary touchpoints must be omitted when merge and standalone rows are both disabled"
 );
-assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
+assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 2);
 const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
 const apiOnlyTouchpointAligned = alignOfficialCarouselMetrics(
   [{
     ...ordinaryCarouselCombined[0],
+    hierarchy: { ...ordinaryCarouselCombined[0].hierarchy, multiHotspot: false },
     combinedPositionIds: [`${popupCarouselBlockId}_lb00video`]
   }],
   [
@@ -524,17 +578,17 @@ const nestedFourPlusThreeEntries = [];
     );
   }
 });
-const nestedFourPlusThreeRows = exportableCarouselPositions(nestedFourPlusThreeEntries);
-assert.equal(nestedFourPlusThreeRows.length, 7, "4+3 个二级轮播内容必须严格合成 7 行");
+const nestedFourPlusThreeRows = exportableCarouselPositions(nestedFourPlusThreeEntries, splitMultiHotspotPolicy);
+assert.equal(nestedFourPlusThreeRows.length, 14, "二级轮播每个内容含两个热区时必须生成 14 条独立热区行");
 assert.deepEqual(
   Array.from(nestedFourPlusThreeRows[0].combinedPositionIds),
-  ["block_lbtwo0lb00", "block_lbtwo0lb01", "block_twopop0pop0"],
-  "二级轮播的多个内容部件和对应触点必须综合到同一行"
+  ["block_lbtwo0lb00"],
+  "二级轮播多热区行只能保留自身热区 ID"
 );
 assert.deepEqual(
-  Array.from(nestedFourPlusThreeRows[6].combinedPositionIds),
-  ["block_lbtwo1lb20", "block_lbtwo1lb21", "block_twopop1pop2"],
-  "第二组最后一个二级轮播也必须保持内容与触点对应"
+  Array.from(nestedFourPlusThreeRows[13].combinedPositionIds),
+  ["block_lbtwo1lb21"],
+  "第二组最后一个二级轮播热区也必须独立"
 );
 
 const nestedWithLevelOneTouchpoints = [
@@ -542,24 +596,11 @@ const nestedWithLevelOneTouchpoints = [
   carouselEntry("pop1", 202, 98),
   ...nestedFourPlusThreeEntries
 ];
-const nestedWithLevelOneRows = exportableCarouselPositions(nestedWithLevelOneTouchpoints);
-assert.deepEqual(
-  Array.from(nestedWithLevelOneRows, (entry) => entry.itemName),
-  [
-    "一级触点1",
-    "二级轮播内容-1.1",
-    "二级轮播内容-1.2",
-    "二级轮播内容-1.3",
-    "二级轮播内容-1.4",
-    "一级触点2",
-    "二级轮播内容-2.1",
-    "二级轮播内容-2.2",
-    "二级轮播内容-2.3"
-  ],
-  "二级轮播必须按一级触点后紧跟所属二级内容的顺序导出"
-);
+const nestedWithLevelOneRows = exportableCarouselPositions(nestedWithLevelOneTouchpoints, splitMultiHotspotPolicy);
+assert.equal(nestedWithLevelOneRows.length, 16, "两个一级触点与 14 个二级热区必须全部保留");
+assert.equal(nestedWithLevelOneRows.filter((entry) => entry.hierarchy?.multiHotspot).length, 14);
 assert.equal(nestedWithLevelOneRows[0].position.clickUv.value, 101, "一级触点行只能使用自身指标");
-assert.equal(nestedWithLevelOneRows[1].position.clickUv.value, 31, "二级内容不得重复累计一级触点指标");
+assert.equal(nestedWithLevelOneRows[1].position.clickUv.value, 10, "二级多热区不得累计一级或二级触点指标");
 assert.deepEqual(
   Array.from(nestedWithLevelOneRows[0].combinedPositionIds),
   ["block_pop0"],
@@ -581,22 +622,22 @@ const repeatedLayoutModuleA = exportableCarouselPositions([
   carouselEntry("lbtwo0lb00", 10, 0),
   carouselEntry("lbtwo0lb01", 20, 1),
   carouselEntry("twopop0pop0", 1, 2)
-]);
+], splitMultiHotspotPolicy);
 const repeatedLayoutModuleB = exportableCarouselPositions([
   { ...carouselEntry("pop0", 200, 3), id: "another_block_pop0", blockId: "another-block" },
   { ...carouselEntry("lbtwo0lb00", 30, 0), id: "another_block_lbtwo0lb00", blockId: "another-block" },
   { ...carouselEntry("lbtwo0lb01", 40, 1), id: "another_block_lbtwo0lb01", blockId: "another-block" },
   { ...carouselEntry("twopop0pop0", 2, 2), id: "another_block_twopop0pop0", blockId: "another-block" }
-]);
-assert.equal(repeatedLayoutModuleA.length, 2, "第一个同版式大模块必须独立生成一级触点和二级内容");
-assert.equal(repeatedLayoutModuleB.length, 2, "第二个同版式大模块也必须独立生成一级触点和二级内容");
+], splitMultiHotspotPolicy);
+assert.equal(repeatedLayoutModuleA.length, 3, "第一个同版式大模块必须保留一级触点和两个二级热区");
+assert.equal(repeatedLayoutModuleB.length, 3, "第二个同版式大模块必须保留一级触点和两个二级热区");
 assert.equal(repeatedLayoutModuleA[0].position.clickUv.value, 100);
-assert.equal(repeatedLayoutModuleA[1].position.clickUv.value, 31);
+assert.deepEqual(Array.from(repeatedLayoutModuleA.slice(1), (entry) => entry.position.clickUv.value), [10, 20]);
 assert.equal(repeatedLayoutModuleB[0].position.clickUv.value, 200);
-assert.equal(repeatedLayoutModuleB[1].position.clickUv.value, 72);
+assert.deepEqual(Array.from(repeatedLayoutModuleB.slice(1), (entry) => entry.position.clickUv.value), [30, 40]);
 assert.deepEqual(
-  Array.from(repeatedLayoutModuleB[1].combinedPositionIds),
-  ["another_block_lbtwo0lb00", "another_block_lbtwo0lb01", "another_block_twopop0pop0"],
+  Array.from(repeatedLayoutModuleB[2].combinedPositionIds),
+  ["another_block_lbtwo0lb01"],
   "多个同版式大模块之间不得串用内容或触点数据"
 );
 
@@ -604,10 +645,10 @@ const multipartNestedRows = exportableCarouselPositions([
   carouselEntry("lbtwo1lb0a", 2, 0),
   carouselEntry("lbtwo1lb0b", 3, 1),
   carouselEntry("twopop1pop0", 4, 2)
-]);
-assert.equal(multipartNestedRows.length, 1, "同一二级轮播的多个内容部件和触点只能综合成一行");
-assert.equal(multipartNestedRows[0].position.clickUv.value, 9);
-assert.equal(multipartNestedRows[0].hierarchy.contentParts, 2);
+], splitMultiHotspotPolicy);
+assert.equal(multipartNestedRows.length, 2, "同一二级轮播的多个热区必须各自独立");
+assert.deepEqual(Array.from(multipartNestedRows, (entry) => entry.position.clickUv.value), [2, 3]);
+assert.equal(multipartNestedRows.every((entry) => entry.hierarchy.multiHotspot), true);
 
 const controlFilteringRows = exportableCarouselPositions([
   carouselEntry("pop2", 5, 0),
@@ -847,8 +888,8 @@ const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const previewHtml = fs.readFileSync(path.join(root, "preview.html"), "utf8");
-assert.equal(manifest.version, "2.6.19", "发布版本必须为2.6.19");
-assert.match(contentSource, /CONTENT_VERSION = "2\.6\.19"/, "内容脚本版本必须同步到2.6.19");
+assert.equal(manifest.version, "2.6.23", "发布版本必须为2.6.23");
+assert.match(contentSource, /CONTENT_VERSION = "2\.6\.23"/, "内容脚本版本必须同步到2.6.23");
 assert.match(contentSource, /previousContentInstance\?\.version === CONTENT_VERSION[\s\S]*previousContentInstance\.activate\?\.\(\)/, "同版本重注入必须复用现有实例并重新激活");
 assert.match(contentSource, /previousContentInstance\?\.dispose\?\.\(\)/, "新版本注入前必须清理旧实例监听器和定时器");
 assert.match(contentSource, /activeMetricKey[\s\S]*renderActiveDiagnosticMetric/, "动态模块稳定后必须按当前指标重绘");
@@ -941,6 +982,9 @@ assert.match(contentSource, /await refreshFromCurrentPage\(\);\s*updateAudit\(\)
 assert.match(contentSource, /SPACER_ID = "sycm-decoration-exporter-toolbar-spacer"[\s\S]*document\.body\.insertBefore\(spacer/, "顶部工具栏必须预留布局空间");
 const previewSource = fs.readFileSync(path.join(root, "preview.js"), "utf8");
 assert.match(previewSource, /REFRESH_CURRENT_DIAGNOSTIC[\s\S]*carouselPolicy/, "Excel预览刷新必须携带当前轮播口径");
+assert.match(previewSource, /module-hotspot-toggle[\s\S]*多热区是否展示/, "Excel预览每个大模块必须显示多热区复选框");
+assert.match(previewSource, /multiHotspotBlockIds:[\s\S]*state\.multiHotspotBlockIds/, "Excel预览必须把大模块多热区选择同步回页面");
+assert.match(backgroundSource, /multiHotspotBlockIds: message\.multiHotspotBlockIds/, "后台必须转发每个大模块的多热区选择");
 assert.match(previewSource, /policyPending[\s\S]*downloadTemplate\.disabled/, "口径待确认时必须禁用模板下载");
 assert.match(previewSource, /policyPending[\s\S]*confirmDirect\.disabled/, "口径待确认时必须禁用A-B-C确认");
 assert.match(previewSource, /metadata: \{ carouselPolicy: state\.confirmedPolicy \}/, "下载模板必须写入已确认轮播口径");

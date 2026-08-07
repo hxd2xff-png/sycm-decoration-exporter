@@ -1,0 +1,1 @@
+var crxConnectEvent = document.createEvent('Event');crxConnectEvent.initEvent('crxConnectEvent', true, true);

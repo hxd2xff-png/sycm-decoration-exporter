@@ -1,0 +1,1 @@
+var pageinfo = JSON.stringify(window.__vmGlobalData__);var elem = document.createElement("p"); elem.classList ="gmpageinfo";elem.innerHTML =pageinfo; elem.style.display="none";document.body.appendChild(elem)

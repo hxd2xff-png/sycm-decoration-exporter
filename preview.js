@@ -9,6 +9,7 @@ const state = {
   policyBusy: false,
   policyInitialized: false,
   templatePolicyLocked: false
+  ,multiHotspotBlockIds: new Set()
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -283,6 +284,20 @@ const render = () => {
         const groupCell = inputCell(row, "structureName", true);
         groupCell.rowSpan = filtered.length;
         groupCell.classList.add("merged-group-cell");
+        const hotspotToggle = document.createElement("label");
+        hotspotToggle.className = "module-hotspot-toggle";
+        const hotspotBox = document.createElement("input");
+        hotspotBox.type = "checkbox";
+        const stableBlockId = String(groupRows[0]?.stableBlockId || groupKey);
+        hotspotBox.checked = state.multiHotspotBlockIds.has(stableBlockId);
+        hotspotBox.disabled = state.policyBusy;
+        hotspotBox.addEventListener("change", async () => {
+          if (hotspotBox.checked) state.multiHotspotBlockIds.add(stableBlockId);
+          else state.multiHotspotBlockIds.delete(stableBlockId);
+          await refreshForPolicy(state.confirmedPolicy);
+        });
+        hotspotToggle.append(hotspotBox, document.createTextNode(" 多热区是否展示"));
+        groupCell.append(hotspotToggle);
         tr.append(groupCell);
       }
       tr.append(inputCell(row, "itemName", index === 0));
@@ -336,6 +351,9 @@ const load = async (previousSelection = null) => {
   els.validation.textContent = "";
   const data = await chrome.storage.local.get("sycmExportSnapshot");
   state.snapshot = data.sycmExportSnapshot || null;
+  state.multiHotspotBlockIds = new Set(
+    (state.snapshot?.audit?.multiHotspotBlocks || []).map(String)
+  );
   if (!state.policyInitialized) {
     const snapshotPolicy = state.snapshot?.audit?.carouselPolicy;
     if (snapshotPolicy) {
@@ -381,6 +399,7 @@ const refreshForPolicy = async (policy) => {
     const result = await chrome.runtime.sendMessage({
       type: "REFRESH_CURRENT_DIAGNOSTIC",
       carouselPolicy: SycmCarouselPolicy.normalize(policy),
+      multiHotspotBlockIds: [...state.multiHotspotBlockIds],
       pageContext: state.snapshot?.pageContext || null
     });
     if (!result?.ok) throw new Error(result?.error || "页面数据重新读取失败");
@@ -682,6 +701,7 @@ els.exportFinal.addEventListener("click", async () => {
     const refreshResult = await chrome.runtime.sendMessage({
       type: "REFRESH_CURRENT_DIAGNOSTIC",
       carouselPolicy: state.confirmedPolicy,
+      multiHotspotBlockIds: [...state.multiHotspotBlockIds],
       pageContext: state.snapshot?.pageContext || null
     });
     if (!refreshResult?.ok) throw new Error(refreshResult?.error || "未知错误");
