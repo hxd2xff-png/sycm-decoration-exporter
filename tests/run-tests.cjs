@@ -80,6 +80,26 @@ assert.deepEqual(
   [false, true, true],
   "刷新口径后必须保留旧行选择，新行默认选中"
 );
+const templateSelectionRows = [
+  { id: "row-matched", selected: false },
+  { id: "row-absent", selected: true },
+  { id: "row-also-matched", selected: false }
+];
+const templateSelectedRows = previewState.applyTemplateSelection(templateSelectionRows, [
+  { templateRow: { rowId: "template-1" }, currentRow: templateSelectionRows[0] },
+  { templateRow: { rowId: "template-missing" }, currentRow: null },
+  { templateRow: { rowId: "template-2" }, currentRow: templateSelectionRows[2] }
+]);
+assert.deepEqual(
+  Array.from(templateSelectionRows, (row) => row.selected),
+  [true, false, true],
+  "上传模板后必须只勾选成功匹配的当前页面行，并清除上传前选择"
+);
+assert.deepEqual(
+  Array.from(templateSelectedRows, (row) => row.id),
+  ["row-matched", "row-also-matched"],
+  "模板选择重置必须返回成功匹配且保持当前页面顺序的行"
+);
 const carouselContext = {
   console,
   globalThis: null,
@@ -974,6 +994,11 @@ assert.match(matcherSource, /usedCurrentRows\.has\(ordinalCandidate\)/, "模块�
 assert.match(previewSource, /已阻止跨模块错配/, "模板结构变化时必须明确提示已阻止跨模块错配");
 assert.match(previewHtml, /id="differencePanel"/, "Excel 预览必须提供模板与当前页面差异面板");
 assert.match(previewSource, /state\.templateDifferences = differences/, "模板差异必须写入预览状态");
+assert.match(
+  previewSource,
+  /SycmPreviewState\.applyTemplateSelection\(state\.rows, resolved\)[\s\S]*state\.templateOrder = state\.rows\.filter\(\(row\) => row\.selected\)[\s\S]*state\.authorizedCapture = SycmPreviewState\.captureRows\(state\.rows\)/,
+  "上传模板后必须先按匹配结果重置勾选状态，再生成模板顺序和授权快照"
+);
 assert.match(previewSource, /difference\.added\.map/, "预览必须逐项显示当前页面新增内容");
 assert.match(previewSource, /difference\.removed\.map/, "预览必须逐项显示模板中减少的内容");
 assert.match(previewSource, /scrollIntoView\(\{ behavior: "smooth", block: "center" \}\)/, "差异项必须支持一键前往所属模块");
