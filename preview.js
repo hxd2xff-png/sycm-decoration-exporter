@@ -9,6 +9,7 @@ const state = {
   policyBusy: false,
   policyInitialized: false,
   templatePolicyLocked: false
+  ,multiHotspotBlockIds: new Set()
 };
 const els = {
   headers: document.querySelector("#headers"),
@@ -283,6 +284,20 @@ const render = () => {
         const groupCell = inputCell(row, "structureName", true);
         groupCell.rowSpan = filtered.length;
         groupCell.classList.add("merged-group-cell");
+        const hotspotToggle = document.createElement("label");
+        hotspotToggle.className = "module-hotspot-toggle";
+        const hotspotBox = document.createElement("input");
+        hotspotBox.type = "checkbox";
+        const stableBlockId = String(groupRows[0]?.stableBlockId || groupKey);
+        hotspotBox.checked = state.multiHotspotBlockIds.has(stableBlockId);
+        hotspotBox.disabled = state.policyBusy;
+        hotspotBox.addEventListener("change", async () => {
+          if (hotspotBox.checked) state.multiHotspotBlockIds.add(stableBlockId);
+          else state.multiHotspotBlockIds.delete(stableBlockId);
+          await refreshForPolicy(state.confirmedPolicy);
+        });
+        hotspotToggle.append(hotspotBox, document.createTextNode(" 多热区是否展示"));
+        groupCell.append(hotspotToggle);
         tr.append(groupCell);
       }
       tr.append(inputCell(row, "itemName", index === 0));
@@ -294,7 +309,7 @@ const render = () => {
       }
       tr.append(inputCell(row, "description", index === 0));
       SycmDataModel.KEYS.slice(3).forEach((key) => {
-        const isModuleMetric = ["moduleClickUsers", "modulePayUsers", "moduleClickRate", "moduleConversionRate"].includes(key);
+        const isModuleMetric = ["moduleClickUsers", "modulePayUsers", "moduleClickRate", "moduleConversionRate", "moduleGuidePayAmount"].includes(key);
         if (isModuleMetric && index > 0) return;
         const td = document.createElement("td");
         td.textContent = state.templateOrder.length ? display(row[key], key) : "";
@@ -326,19 +341,19 @@ const render = () => {
   const selected = state.rows.filter((row) => row.selected).length;
   const warnings = state.rows.filter((row) => row.warning).length;
   const missingApiRows = state.rows.filter((row) => row.warningCode === "missing-api-data").length;
-  const missingCarouselRows = state.rows.filter((row) => row.warningCode === "missing-carousel-data").length;
   els.summary.textContent = `共 ${state.rows.length} 行 · 已选 ${selected} 行 · A/B/C可自定义`;
   els.notice.classList.toggle("hidden", !warnings);
   els.notice.textContent = missingApiRows
-    ? `${missingApiRows} 行对应的页面模块在当前统计日期接口无数据，D～K 已按 0 填充。`
-    : (missingCarouselRows
-      ? `${missingCarouselRows} 行轮播编号中间断档，接口和触点均未返回；子项指标已按 0 填充。`
-      : (warnings ? `${warnings} 行模块名称或层级识别不完整。` : ""));
+    ? `${missingApiRows} 行对应的页面模块在当前统计日期接口无数据，D～K 保持空白。`
+    : (warnings ? `${warnings} 行模块名称或层级识别不完整。` : "");
 };
 const load = async (previousSelection = null) => {
   els.validation.textContent = "";
   const data = await chrome.storage.local.get("sycmExportSnapshot");
   state.snapshot = data.sycmExportSnapshot || null;
+  state.multiHotspotBlockIds = new Set(
+    (state.snapshot?.audit?.multiHotspotBlocks || []).map(String)
+  );
   if (!state.policyInitialized) {
     const snapshotPolicy = state.snapshot?.audit?.carouselPolicy;
     if (snapshotPolicy) {
@@ -383,9 +398,14 @@ const refreshForPolicy = async (policy) => {
   try {
     const result = await chrome.runtime.sendMessage({
       type: "REFRESH_CURRENT_DIAGNOSTIC",
-      carouselPolicy: SycmCarouselPolicy.normalize(policy)
+      carouselPolicy: SycmCarouselPolicy.normalize(policy),
+      multiHotspotBlockIds: [...state.multiHotspotBlockIds],
+      pageContext: state.snapshot?.pageContext || null
     });
     if (!result?.ok) throw new Error(result?.error || "页面数据重新读取失败");
+    if (result.pageStructureComplete === false) {
+      throw new Error(`页面仍有 ${result.unstableModuleIds?.length || 0} 个大模块未加载稳定，已阻止生成不完整表格`);
+    }
     if (token !== state.policyRefreshToken) return;
     await load(previousSelection);
   } catch (error) {
@@ -469,8 +489,8 @@ const fixedRow = (row, text = null, includeMetrics = true) => {
 };
 const validateFixedRows = (fixedRows) => {
   const headerInvariant = SycmDataModel.HEADERS.join("|") ===
-    "店铺结构|模块内容|内容描述|点击人数|支付人数|点击率|引导支付转化率|模块点击人数|模块支付人数|模块点击率|模块转化率|UV";
-  return headerInvariant && fixedRows.every((row) => row.length === 12);
+    "店铺结构|模块内容|内容描述|点击人数|支付人数|点击率|引导支付转化率|模块点击人数|模块支付人数|模块点击率|模块转化率|引导支付金额|UV";
+  return headerInvariant && fixedRows.every((row) => row.length === 13);
 };
 els.downloadTemplate.addEventListener("click", async () => {
   if (state.policyPending || state.policyBusy) {
@@ -492,7 +512,7 @@ els.downloadTemplate.addEventListener("click", async () => {
   }
   const templateRows = selected.map((row, index) => {
     const values = fixedRow(row, null, false);
-    values[11] = index === 0 ? (row.uv ?? null) : { formula: "=$L$2" };
+    values[12] = index === 0 ? (row.uv ?? null) : { formula: "=$M$2" };
     return values;
   });
   const selectedGroups = new Map();
@@ -677,13 +697,18 @@ els.exportFinal.addEventListener("click", async () => {
   const capture = state.authorizedCapture;
   try {
     els.exportFinal.disabled = true;
-    els.validation.textContent = "正在从当前店铺预览重新抓取 D～L 数据…";
+    els.validation.textContent = "正在从当前店铺预览重新抓取 D～M 数据…";
     els.validation.className = "";
     const refreshResult = await chrome.runtime.sendMessage({
       type: "REFRESH_CURRENT_DIAGNOSTIC",
-      carouselPolicy: state.confirmedPolicy
+      carouselPolicy: state.confirmedPolicy,
+      multiHotspotBlockIds: [...state.multiHotspotBlockIds],
+      pageContext: state.snapshot?.pageContext || null
     });
     if (!refreshResult?.ok) throw new Error(refreshResult?.error || "未知错误");
+    if (refreshResult.pageStructureComplete === false) {
+      throw new Error(`页面仍有 ${refreshResult.unstableModuleIds?.length || 0} 个大模块未加载稳定，已阻止导出`);
+    }
     await load();
     if (state.snapshot?.audit?.carouselPolicy &&
         !SycmCarouselPolicy.equals(state.snapshot.audit.carouselPolicy, state.confirmedPolicy)) {
@@ -722,7 +747,7 @@ els.exportFinal.addEventListener("click", async () => {
       true
     ));
     if (!validateFixedRows(fixedRows)) {
-      throw new Error("A～L 固定列映射校验失败，已阻止导出");
+      throw new Error("A～M 固定列映射校验失败，已阻止导出");
     }
     els.validation.textContent = "校验通过，正在生成 Excel…";
     const shopName = safeFileName(state.snapshot?.shopName || "店铺");
@@ -733,7 +758,7 @@ els.exportFinal.addEventListener("click", async () => {
       metadata: { carouselPolicy: state.confirmedPolicy },
       fileName: `${shopName}_装修诊断_最终数据表_${timestamp()}.xlsx`
     });
-    els.validation.textContent = `已导出成品 ${fixedRows.length} 行；A、H～K 已按大模块合并`;
+    els.validation.textContent = `已导出成品 ${fixedRows.length} 行；A、H～L 已按大模块合并`;
     els.validation.className = "";
   } catch (error) {
     els.validation.textContent = String(error?.message || error);

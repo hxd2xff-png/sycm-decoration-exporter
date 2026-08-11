@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "生意参谋装修诊断导出",
-  "description": "采集生意参谋装修诊断模块数据，选择后按固定 A-L 列导出 Excel。",
+  "description": "采集生意参谋装修诊断模块数据，选择后按固定 A-M 列导出 Excel。",
   "version": "2.6.23",
-  "permissions": ["activeTab", "storage", "scripting"],
+  "permissions": ["activeTab", "storage", "scripting", "cookies"],
   "host_permissions": [
     "https://sycm.taobao.com/*",
     "https://market.m.taobao.com/*",
@@ -11,6 +11,7 @@
     "https://siteadmin.taobao.com/*",
     "https://siteadmin.tmall.com/*",
     "https://isv-siteadmin.taobao.com/*"
+    ,"https://alisitecdn.m.taobao.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -29,9 +30,9 @@
         "https://siteadmin.tmall.com/*",
         "https://isv-siteadmin.taobao.com/*"
       ],
-      "js": ["page-hook.js"],
-      "run_at": "document_start",
-      "world": "MAIN"
+      "js": ["shared/tools-page-bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
     },
     {
       "matches": [
@@ -42,7 +43,23 @@
         "https://siteadmin.tmall.com/*",
         "https://isv-siteadmin.taobao.com/*"
       ],
-      "js": ["vendor/jszip.min.js", "shared/data-model.js", "shared/carousel-policy.js", "shared/page-context.js", "shared/page-structure.js", "xlsx-export.js", "content.js"],
+      "js": ["vendor/jszip.min.js", "shared/data-model.js", "shared/carousel-policy.js", "shared/page-context.js", "shared/page-structure.js", "shared/tools-compat.js", "xlsx-export.js", "content.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://wuxian.taobao.com/*",
+        "http://wuxian.taobao.com/*",
+        "https://xiangqing.taobao.com/*",
+        "https://wxbadmin.hz.taeapp.com/*",
+        "http://wxbadmin.hz.taeapp.com/*",
+        "https://testwxb.hz.taeapp.com/*",
+        "https://jshopx.jd.com/*",
+        "https://fxg.jinritemai.com/*",
+        "https://babel.m.jd.com/*",
+        "https://sjs-zx.jd.com/*"
+      ],
+      "js": ["min/jquery.min.js", "min/content.min.js", "min/dongtai.min.js"],
       "run_at": "document_start"
     }
   ],
