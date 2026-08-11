@@ -80,6 +80,26 @@ assert.deepEqual(
   [false, true, true],
   "刷新口径后必须保留旧行选择，新行默认选中"
 );
+const templateSelectionRows = [
+  { id: "row-matched", selected: false },
+  { id: "row-absent", selected: true },
+  { id: "row-also-matched", selected: false }
+];
+const templateSelectedRows = previewState.applyTemplateSelection(templateSelectionRows, [
+  { templateRow: { rowId: "template-1" }, currentRow: templateSelectionRows[0] },
+  { templateRow: { rowId: "template-missing" }, currentRow: null },
+  { templateRow: { rowId: "template-2" }, currentRow: templateSelectionRows[2] }
+]);
+assert.deepEqual(
+  Array.from(templateSelectionRows, (row) => row.selected),
+  [true, false, true],
+  "上传模板后必须只勾选成功匹配的当前页面行，并清除上传前选择"
+);
+assert.deepEqual(
+  Array.from(templateSelectedRows, (row) => row.id),
+  ["row-matched", "row-also-matched"],
+  "模板选择重置必须返回成功匹配且保持当前页面顺序的行"
+);
 const carouselContext = {
   console,
   globalThis: null,
@@ -92,6 +112,9 @@ vm.createContext(carouselContext);
 vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), carouselContext);
 const {
   exportableCarouselPositions,
+  alignOfficialCarouselMetrics,
+  alignedExportableBlockPositions,
+  isProductIdDetailBlock,
   collectEligibleDomFloors,
   associateMediaHotspots,
   rememberPositionResolution,
@@ -325,6 +348,170 @@ assert.equal(
   "",
   "无法对应真实页面模块的浮层不得进入业务模块"
 );
+const popupCarouselBlockId = "module_popup_26158011349";
+const popupCarouselEntries = [
+  carouselEntry("pop0", 1, 0),
+  carouselEntry("lb00video", 2, 1),
+  carouselEntry("lb01", 3, 2),
+  carouselEntry("pop1", 4, 3),
+  carouselEntry("lb10video", 5, 4),
+  carouselEntry("lb11", 6, 5),
+  {
+    id: `${popupCarouselBlockId}_kpdiy0video`, blockId: popupCarouselBlockId,
+    index: 6, matched: true, position: null
+  }
+].map((entry) => ({
+  ...entry,
+  id: entry.id.startsWith("block_")
+    ? `${popupCarouselBlockId}_${entry.id.slice(6)}`
+    : entry.id,
+  blockId: popupCarouselBlockId
+}));
+const popupCarouselCombined = exportableCarouselPositions(popupCarouselEntries);
+const popupCanonicalEntries = [
+  carouselEntry("lhzlb0", 101, 20),
+  carouselEntry("lhzlb1", 202, 21)
+].map((entry) => ({
+  ...entry,
+  id: `${popupCarouselBlockId}_${entry.id.slice(6)}`,
+  blockId: popupCarouselBlockId
+}));
+const popupAlignedRows = alignOfficialCarouselMetrics(
+  popupCarouselCombined,
+  [...popupCarouselEntries, ...popupCanonicalEntries]
+);
+assert.equal(popupAlignedRows.length, popupCarouselCombined.length, "official aggregates must not create page rows");
+assert.equal(popupAlignedRows[0].position.clickUv.value, 102, "popup carousel group 0 must merge pop0 into lhzlb0 under default policy");
+assert.equal(popupAlignedRows[1].position.clickUv.value, 206, "popup carousel group 1 must merge pop1 into lhzlb1 under default policy");
+assert.equal(popupAlignedRows.some((entry) => entry.id.endsWith("kpdiy0video")), true, "popup row must stay independent");
+assert.equal(
+  popupAlignedRows[0].combinedPositionIds.includes(`${popupCarouselBlockId}_lhzlb0`),
+  true,
+  "official aggregate ID must be recorded as a source of the page carousel row"
+);
+const ordinaryCarouselCombined = exportableCarouselPositions(
+  popupCarouselEntries.filter((entry) => !entry.id.endsWith("kpdiy0video"))
+);
+const ordinaryAlignedRows = alignOfficialCarouselMetrics(
+  ordinaryCarouselCombined,
+  popupCanonicalEntries
+);
+assert.equal(
+  ordinaryAlignedRows[0].position.clickUv.value,
+  101,
+  "ordinary carousel must use the same one-to-one official aggregate rule"
+);
+const standaloneTouchpoint = {
+  ...popupCarouselCombined[0],
+  position: { clickUv: { value: 7 } },
+  hierarchy: { level1Group: 0, ordinaryTouchpointOnly: true }
+};
+assert.equal(
+  alignOfficialCarouselMetrics([standaloneTouchpoint], [...popupCarouselEntries, ...popupCanonicalEntries])[0]
+    .position.clickUv.value,
+  7,
+  "standalone touchpoints must not inherit official carousel content metrics"
+);
+const crossBlockCanonical = {
+  ...popupCanonicalEntries[0],
+  id: "module_other_999_lhzlb0",
+  blockId: "module_other_999"
+};
+assert.equal(
+  alignOfficialCarouselMetrics([ordinaryCarouselCombined[0]], [crossBlockCanonical])[0].position.clickUv.value,
+  ordinaryCarouselCombined[0].position.clickUv.value,
+  "official aliases must never cross block boundaries"
+);
+assert.equal(
+  isProductIdDetailBlock({
+    id: "tbshopmod-tbshop_iui_common_render_mod_26157992687",
+    positions: [
+      { id: "tbshopmod-items_rank_26157992687_653190375393" },
+      { id: "tbshopmod-items_rank_26157992687_1070261907309" }
+    ]
+  }),
+  true,
+  "a module whose page rows are item-rank product IDs must be excluded entirely"
+);
+assert.equal(
+  isProductIdDetailBlock({
+    id: "tbshopmod-items_rank_26157992687",
+    positions: [{ id: "tbshopmod-items_rank_26157992687_0" }]
+  }),
+  false,
+  "an official aggregate _0 is not a page product-ID detail row"
+);
+assert.equal(
+  isProductIdDetailBlock({
+    id: popupCarouselBlockId,
+    positions: popupCarouselEntries
+  }),
+  false,
+  "numeric carousel suffixes must not be mistaken for product IDs"
+);
+const alignedConsumerRows = alignedExportableBlockPositions(
+  { id: popupCarouselBlockId, positions: popupCarouselEntries },
+  { positions: popupCanonicalEntries }
+);
+assert.equal(
+  alignedConsumerRows[0].position.clickUv.value,
+  102,
+  "default ordinary-carousel policy must add pop0 touchpoint metrics to official lhzlb0 content metrics"
+);
+const standaloneAlignedRows = alignedExportableBlockPositions(
+  { id: popupCarouselBlockId, positions: popupCarouselEntries },
+  { positions: popupCanonicalEntries },
+  { mergeTouchpoints: false, standaloneTouchpoints: true }
+);
+assert.equal(
+  standaloneAlignedRows.find((entry) => entry.hierarchy?.ordinaryTouchpointOnly)?.position.clickUv.value,
+  1,
+  "ordinary touchpoint must keep its own metric when standalone rows are enabled"
+);
+assert.equal(
+  standaloneAlignedRows.find((entry) => entry.hierarchy?.level1Group === 0 && !entry.hierarchy?.ordinaryTouchpointOnly)
+    ?.position.clickUv.value,
+  101,
+  "ordinary content must exclude touchpoint metrics when merge is disabled"
+);
+const ignoredTouchpointAlignedRows = alignedExportableBlockPositions(
+  { id: popupCarouselBlockId, positions: popupCarouselEntries },
+  { positions: popupCanonicalEntries },
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+);
+assert.equal(
+  ignoredTouchpointAlignedRows.some((entry) => entry.hierarchy?.ordinaryTouchpointOnly),
+  false,
+  "ordinary touchpoints must be omitted when merge and standalone rows are both disabled"
+);
+assert.equal(ignoredTouchpointAlignedRows[0].position.clickUv.value, 101);
+const apiOnlyTouchpointId = `${popupCarouselBlockId}_pop0`;
+const apiOnlyTouchpointAligned = alignOfficialCarouselMetrics(
+  [{
+    ...ordinaryCarouselCombined[0],
+    combinedPositionIds: [`${popupCarouselBlockId}_lb00video`]
+  }],
+  [
+    { ...popupCanonicalEntries[0], position: { lePayRate: { value: 0.25 } } },
+    {
+      id: apiOnlyTouchpointId,
+      blockId: popupCarouselBlockId,
+      matched: true,
+      position: { clickUv: { value: 1 } }
+    }
+  ]
+)[0];
+assert.equal(
+  apiOnlyTouchpointAligned.position.lePayRate.value,
+  0.25,
+  "explicit official conversion rate must survive when merged counts cannot derive a replacement"
+);
+assert.equal(
+  apiOnlyTouchpointAligned.combinedPositionIds.includes(apiOnlyTouchpointId),
+  true,
+  "an API-only pop touchpoint consumed by merge policy must be recorded as a row source"
+);
+
 const nestedSevenEntries = [];
 for (let innerIndex = 0; innerIndex < 7; innerIndex++) {
   if (innerIndex < 6) {
@@ -399,6 +586,15 @@ assert.deepEqual(
   "一级触点行只能包含自身 positionId"
 );
 assert.equal(nestedWithLevelOneRows[0].hierarchy.level1TouchpointOnly, true);
+const nestedWithHiddenOrdinaryTouchpoints = exportableCarouselPositions(
+  nestedWithLevelOneTouchpoints,
+  { mergeTouchpoints: false, standaloneTouchpoints: false }
+);
+assert.equal(
+  nestedWithHiddenOrdinaryTouchpoints.filter((entry) => entry.hierarchy?.level1TouchpointOnly).length,
+  2,
+  "nested-carousel level-one touchpoints must stay as standalone rows regardless of ordinary-carousel policy"
+);
 
 const repeatedLayoutModuleA = exportableCarouselPositions([
   carouselEntry("pop0", 100, 3),
@@ -662,6 +858,11 @@ assert.ok(model.validateRows(invalid).some((message) => message.includes("点击
 
 const popupSource = fs.readFileSync(path.join(root, "popup.js"), "utf8");
 const contentSource = fs.readFileSync(path.join(root, "content.js"), "utf8");
+assert.match(contentSource, /alignedExportableBlockPositions[\s\S]*blockEntry\?\.positions[\s\S]*registry\.positions/, "all carousel consumers must use same-block official aggregate positions");
+assert.match(contentSource, /excludedProductDetailModules/, "diagnostics must record product-ID-detail modules excluded from Excel");
+assert.match(contentSource, /moduleMetricComparisons/, "diagnostics must compare every page module with official module metrics");
+assert.match(contentSource, /missingOfficialBlockMetrics/, "module diagnostics must distinguish missing official block metrics");
+assert.match(contentSource, /renderDiagnosticMetric[\s\S]*alignedExportableBlockPositions/, "page metric badges must use aligned official metrics");
 const backgroundSource = fs.readFileSync(path.join(root, "background.js"), "utf8");
 const matcherSource = fs.readFileSync(path.join(root, "shared/template-matcher.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
@@ -697,9 +898,9 @@ assert.match(contentSource, /buildDiagnosticRegistry/, "页面预览与 Excel �
 assert.match(contentSource, /matchedBlocks/, "必须记录页面匹配的大模块数量");
 assert.match(contentSource, /matchedPositions/, "必须记录页面匹配的子模块数量");
 assert.match(contentSource, /unmatchedPositionIds/, "必须记录无法匹配的子模块 ID");
-assert.match(contentSource, /exportableCarouselPositions\(blockEntry\.positions, policy\)/, "页面子模块必须按当前口径合并对应触点并过滤非内容控件");
+assert.match(contentSource, /alignedExportableBlockPositions\(blockEntry, registry, policy\)/, "页面子模块必须按当前口径合并触点并采用同模块官方指标");
 assert.match(contentSource, /inferMissingPositionZeros/, "接口缺失指标只能在模块总量可证明时推断为零");
-assert.match(contentSource, /exportableCarouselPositions\(entry\.positions, activeCarouselPolicy\)/, "每个页面大模块的页面角标和Excel必须共用归一化后的轮播解析结果");
+assert.match(contentSource, /alignedExportableBlockPositions\(entry, registry, activeCarouselPolicy\)/, "每个页面大模块的页面角标和Excel必须共用官方对齐后的轮播解析结果");
 assert.match(contentSource, /nextCarouselSortIndex/, "普通和二级轮播必须共用稳定的页面轮播顺序键");
 assert.match(contentSource, /\[\.\.\.groups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "一级轮播必须按页面内部编号升序排列");
 assert.match(contentSource, /\[\.\.\.innerGroups\.entries\(\)\]\.sort\(\(a, b\) => a\[0\] - b\[0\]\)/, "二级轮播必须按一级内的二级编号升序排列");
@@ -793,6 +994,11 @@ assert.match(matcherSource, /usedCurrentRows\.has\(ordinalCandidate\)/, "模块�
 assert.match(previewSource, /已阻止跨模块错配/, "模板结构变化时必须明确提示已阻止跨模块错配");
 assert.match(previewHtml, /id="differencePanel"/, "Excel 预览必须提供模板与当前页面差异面板");
 assert.match(previewSource, /state\.templateDifferences = differences/, "模板差异必须写入预览状态");
+assert.match(
+  previewSource,
+  /SycmPreviewState\.applyTemplateSelection\(state\.rows, resolved\)[\s\S]*state\.templateOrder = state\.rows\.filter\(\(row\) => row\.selected\)[\s\S]*state\.authorizedCapture = SycmPreviewState\.captureRows\(state\.rows\)/,
+  "上传模板后必须先按匹配结果重置勾选状态，再生成模板顺序和授权快照"
+);
 assert.match(previewSource, /difference\.added\.map/, "预览必须逐项显示当前页面新增内容");
 assert.match(previewSource, /difference\.removed\.map/, "预览必须逐项显示模板中减少的内容");
 assert.match(previewSource, /scrollIntoView\(\{ behavior: "smooth", block: "center" \}\)/, "差异项必须支持一键前往所属模块");

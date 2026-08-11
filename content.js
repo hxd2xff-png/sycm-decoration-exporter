@@ -757,6 +757,101 @@
     if (/^close$/i.test(suffix)) return false;
     return true;
     });
+  const combineOfficialContentAndTouchpoint = (contentPosition, touchpointPosition) => {
+    if (!touchpointPosition) return contentPosition;
+    const position = { ...(contentPosition || {}) };
+    CAROUSEL_COUNT_KEYS.forEach((key) => {
+      const values = [contentPosition, touchpointPosition]
+        .map((record) => metricValue(record, key))
+        .filter((value) => value != null);
+      if (values.length) position[key] = { value: values.reduce((sum, value) => sum + value, 0) };
+    });
+    const clickRateValues = [contentPosition, touchpointPosition]
+      .map((record) => metricValue(record, "clickRate", true))
+      .filter((value) => value != null);
+    if (clickRateValues.length) {
+      position.clickRate = { value: clickRateValues.reduce((sum, value) => sum + value, 0) };
+    }
+    const clickUv = metricValue(position, "clickUv");
+    const payUsers = metricValue(position, "lePayBuyerCnt");
+    const derivedPayRate = SycmDataModel.deriveConversion(payUsers, clickUv);
+    if (derivedPayRate != null) {
+      position.lePayRate = { value: derivedPayRate };
+    } else {
+      const explicitPayRate = metricValue(contentPosition, "lePayRate", true) ??
+        metricValue(touchpointPosition, "lePayRate", true);
+      if (explicitPayRate != null) position.lePayRate = { value: explicitPayRate };
+    }
+    return position;
+  };
+  const alignOfficialCarouselMetrics = (
+    pageEntries = [],
+    availableEntries = [],
+    requestedPolicy = SycmCarouselPolicy.DEFAULT
+  ) => {
+    const policy = SycmCarouselPolicy.normalize(requestedPolicy);
+    const canonicalByBlockAndGroup = new Map();
+    const touchpointByBlockAndGroup = new Map();
+    availableEntries.forEach((entry) => {
+      const match = positionSuffix(entry).match(/^lhzlb(\d+)$/i);
+      const blockId = String(entry?.blockId || "");
+      if (match && blockId && entry?.position) {
+        canonicalByBlockAndGroup.set(`${blockId}:${Number(match[1])}`, entry);
+      }
+      const touchpointMatch = positionSuffix(entry).match(/^pop(\d+)$/i);
+      if (touchpointMatch && blockId && entry?.position) {
+        touchpointByBlockAndGroup.set(`${blockId}:${Number(touchpointMatch[1])}`, entry);
+      }
+    });
+    return pageEntries.map((entry) => {
+      const group = entry?.hierarchy?.level1Group;
+      if (
+        !Number.isInteger(group) ||
+        entry.hierarchy?.level1TouchpointOnly ||
+        entry.hierarchy?.ordinaryTouchpointOnly ||
+        entry.hierarchy?.level2Group != null
+      ) return entry;
+      const key = `${String(entry.blockId || "")}:${group}`;
+      const canonical = canonicalByBlockAndGroup.get(key);
+      if (!canonical) return entry;
+      const touchpoint = policy.mergeTouchpoints ? touchpointByBlockAndGroup.get(key) : null;
+      return {
+        ...entry,
+        position: combineOfficialContentAndTouchpoint(canonical.position, touchpoint?.position),
+        matched: true,
+        warningCode: "",
+        warning: "",
+        combinedPositionIds: [...new Set([
+          ...(entry.combinedPositionIds || [entry.id]).filter(Boolean),
+          canonical.id,
+          touchpoint?.id
+        ].filter(Boolean))],
+        hierarchy: {
+          ...(entry.hierarchy || {}),
+          officialAggregateAligned: true,
+          officialMetricSourceIds: [canonical.id, touchpoint?.id].filter(Boolean)
+        }
+      };
+    });
+  };
+  const isProductIdDetailPosition = (entry) =>
+    /(?:^|[-_])items_rank_[^_]+_[1-9]\d{7,}$/i.test(String(entry?.id || ""));
+  const isProductIdDetailBlock = (blockEntry) => {
+    const positions = blockEntry?.positions || [];
+    return positions.length > 0 && positions.every(isProductIdDetailPosition);
+  };
+  const alignedExportableBlockPositions = (
+    blockEntry,
+    registry = {},
+    policy = SycmCarouselPolicy.DEFAULT
+  ) => alignOfficialCarouselMetrics(
+    exportableCarouselPositions(blockEntry?.positions || [], policy),
+    [
+      ...(blockEntry?.positions || []),
+      ...(registry.positions || []).filter((entry) => entry.blockId === blockEntry?.id)
+    ],
+    policy
+  );
   const inferMissingPositionZeros = (
     entries = [],
     block = null,
@@ -822,6 +917,9 @@
     globalThis.__SYCM_CAROUSEL_TEST__ = {
       combineCarouselPositions,
       exportableCarouselPositions,
+      alignOfficialCarouselMetrics,
+      alignedExportableBlockPositions,
+      isProductIdDetailBlock,
       inferMissingPositionZeros,
       floorCandidateStatus,
       collectEligibleDomFloors,
@@ -848,13 +946,23 @@
     const data = response?.data || {};
     const uv = deepMetric(data, ["uv", "UV", "pageUv", "pageUV", "visitorCount"]);
     const rows = [];
-    registry.visibleBlocks.forEach((blockEntry) => {
+    registry.visibleBlocks.filter((blockEntry) => !isProductIdDetailBlock(blockEntry)).forEach((blockEntry) => {
       const { block, index: blockIndex, structureName } = blockEntry;
+      const alignedCarouselRows = alignedExportableBlockPositions(blockEntry, registry, policy);
+      const alignedOfficialIds = new Set(
+        alignedCarouselRows
+          .filter((entry) => entry.hierarchy?.officialAggregateAligned)
+          .flatMap((entry) => entry.combinedPositionIds || [])
+      );
+      if (alignedOfficialIds.size) {
+        registry.unmatchedApiPositionIds = (registry.unmatchedApiPositionIds || [])
+          .filter((id) => !alignedOfficialIds.has(id));
+      }
       const hasUnmatchedApiPositions = (registry.unmatchedApiPositionIds || []).some((id) =>
         id === blockEntry.id || id.startsWith(`${blockEntry.id}_`)
       );
       const children = inferMissingPositionZeros(
-        exportableCarouselPositions(blockEntry.positions, policy),
+        alignedCarouselRows,
         block,
         { hasUnmatchedApiPositions }
       );
@@ -958,7 +1066,7 @@
     activeCarouselPolicy = policy;
     const rows = diagnosticRows(response, registry, policy);
     const logicalCarouselRowsByBlock = registry.visibleBlocks.map((entry) => {
-      const exportRows = exportableCarouselPositions(entry.positions, policy);
+      const exportRows = alignedExportableBlockPositions(entry, registry, policy);
       return {
         blockId: entry.id,
         widgetId: entry.wid,
@@ -984,10 +1092,60 @@
       unmatchedApiPositionIds: registry.unmatchedApiPositionIds || [],
       inferredZeroRows: rows.filter((row) => row.inferredZero).length,
       rawIncludedPositions: registry.visibleBlocks.reduce((sum, entry) => sum + entry.positions.length, 0),
-      includedPositions: registry.visibleBlocks.reduce(
+      includedPositions: registry.visibleBlocks.filter((entry) => !isProductIdDetailBlock(entry)).reduce(
         (sum, entry) => sum + exportableCarouselPositions(entry.positions, policy).length,
         0
       ),
+      excludedProductDetailModules: registry.visibleBlocks
+        .filter(isProductIdDetailBlock)
+        .map((entry) => ({
+          blockId: entry.id,
+          widgetId: entry.wid,
+          positionIds: entry.positions.map((position) => position.id),
+          reason: "product-id-detail-module"
+        })),
+      officialMetricAlignments: rows
+        .filter((row) => row.sourcePositionIds?.some((id) => /_lhzlb\d+$/i.test(id)))
+        .map((row) => ({
+          rowId: row.id,
+          blockId: row.sourceBlockId,
+          sourcePositionIds: row.sourcePositionIds,
+          metrics: {
+            itemClickUsers: row.itemClickUsers,
+            itemPayUsers: row.itemPayUsers,
+            itemClickRate: row.itemClickRate,
+            itemPayConversionRate: row.itemPayConversionRate,
+            moduleClickUsers: row.moduleClickUsers,
+            modulePayUsers: row.modulePayUsers,
+            moduleClickRate: row.moduleClickRate,
+            moduleConversionRate: row.moduleConversionRate,
+            moduleGuidePayAmount: row.moduleGuidePayAmount
+          }
+        })),
+      moduleMetricComparisons: registry.visibleBlocks.map((entry) => {
+        const officialPositions = (registry.positions || []).filter((position) =>
+          position.blockId === entry.id
+        );
+        return {
+          blockId: entry.id,
+          widgetId: entry.wid,
+          structureName: entry.structureName,
+          excludedFromExcel: isProductIdDetailBlock(entry),
+          missingOfficialBlockMetrics: Boolean(entry.missingApiData),
+          pagePositionIds: entry.positions.map((position) => position.id),
+          officialPositionIds: officialPositions.map((position) => position.id),
+          unmatchedOfficialPositionIds: (registry.unmatchedApiPositionIds || []).filter((id) =>
+            id === entry.id || id.startsWith(`${entry.id}_`)
+          ),
+          moduleMetrics: {
+            moduleClickUsers: metricValue(entry.block, "clickUv"),
+            modulePayUsers: metricValue(entry.block, "lePayBuyerCnt"),
+            moduleClickRate: metricValue(entry.block, "clickRate", true),
+            moduleConversionRate: metricValue(entry.block, "lePayRate", true),
+            moduleGuidePayAmount: metricValue(entry.block, "lePayAmt")
+          }
+        };
+      }),
       synthesizedNestedCarouselRows: logicalCarouselRowsByBlock.reduce(
         (sum, entry) => sum + entry.synthesizedNestedRows,
         0
@@ -1123,7 +1281,7 @@
     const data = response?.data || {};
     const registry = buildDiagnosticRegistry(response, domRegistryResolver);
     registry.visibleBlocks
-      .flatMap((entry) => exportableCarouselPositions(entry.positions, activeCarouselPolicy))
+      .flatMap((entry) => alignedExportableBlockPositions(entry, registry, activeCarouselPolicy))
       .forEach((entry) => {
       const position = entry.position;
       const target = entry.target;
@@ -1379,21 +1537,31 @@
         } else if (button.dataset.action === "diagnostic") {
           await refreshFromCurrentPage();
           updateAudit();
+          const reportRegistry = buildDiagnosticRegistry(response, domRegistryResolver);
           const report = {
             generatedAt: new Date().toISOString(),
             pageUrl: location.href,
             audit: snapshot.audit,
-            modules: buildDiagnosticRegistry(response, domRegistryResolver).visibleBlocks.map((entry) => ({
+            modules: reportRegistry.visibleBlocks.map((entry) => ({
               blockId: entry.id,
               widgetId: entry.wid,
               matchedOnPage: entry.matched,
+              excludedFromExcel: isProductIdDetailBlock(entry),
               structureName: entry.structureName,
-              positions: exportableCarouselPositions(entry.positions, activeCarouselPolicy).map((position) => ({
+              positions: alignedExportableBlockPositions(entry, reportRegistry, activeCarouselPolicy).map((position) => ({
                 positionId: position.id,
                 combinedPositionIds: position.combinedPositionIds || [],
                 matchedOnPage: position.matched,
+                officialAggregateAligned: Boolean(position.hierarchy?.officialAggregateAligned),
+                officialMetricSourceIds: position.hierarchy?.officialMetricSourceIds || [],
                 itemName: position.itemName,
-                description: position.description
+                description: position.description,
+                metrics: {
+                  itemClickUsers: metricValue(position.position, "clickUv"),
+                  itemPayUsers: metricValue(position.position, "lePayBuyerCnt"),
+                  itemClickRate: metricValue(position.position, "clickRate", true),
+                  itemPayConversionRate: metricValue(position.position, "lePayRate", true)
+                }
               }))
             }))
           };

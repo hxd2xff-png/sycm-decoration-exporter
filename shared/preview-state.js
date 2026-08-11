@@ -81,6 +81,15 @@
       ? previous.get(rowIdentity(row))
       : row.selected !== false
   }));
+  const applyTemplateSelection = (rows, resolved) => {
+    const matchedRows = new Set(
+      (resolved || []).map((entry) => entry.currentRow).filter(Boolean)
+    );
+    rows.forEach((row) => {
+      row.selected = matchedRows.has(row);
+    });
+    return rows.filter((row) => row.selected);
+  };
 
   globalThis.SycmPreviewState = {
     blockIdentity,
@@ -92,6 +101,7 @@
     policyGate,
     editableValue,
     captureSelection,
-    restoreSelection
+    restoreSelection,
+    applyTemplateSelection
   };
 })();
